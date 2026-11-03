@@ -5,10 +5,7 @@ import com.google.auto.service.AutoService;
 
 import javax.annotation.processing.*;
 import javax.lang.model.SourceVersion;
-import javax.lang.model.element.Element;
-import javax.lang.model.element.Modifier;
-import javax.lang.model.element.TypeElement;
-import javax.lang.model.element.VariableElement;
+import javax.lang.model.element.*;
 import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.TypeMirror;
 import java.util.ArrayList;
@@ -20,13 +17,21 @@ import java.util.Set;
  */
 @AutoService(Processor.class)
 @SupportedAnnotationTypes("cn.kunter.mybatis.pure.annotation.Table")
-@SupportedSourceVersion(SourceVersion.RELEASE_17)
 public class EntityProcessor extends AbstractProcessor {
 
     /**
      * 支持类生成器
      */
     private SupportClassGenerator supportClassGenerator;
+
+    /**
+     * 始终支持当前编译环境的最新 source 版本, 避免高版本 JDK 下产生 lint 警告
+     * @return 最新受支持的 source 版本
+     */
+    @Override
+    public SourceVersion getSupportedSourceVersion() {
+        return SourceVersion.latestSupported();
+    }
 
     /**
      * 初始化处理器
@@ -90,7 +95,7 @@ public class EntityProcessor extends AbstractProcessor {
                 VariableElement field = (VariableElement) enclosed;
                 Set<Modifier> modifiers = field.getModifiers();
                 if (!modifiers.contains(Modifier.STATIC) && !modifiers.contains(Modifier.TRANSIENT)) {
-                    javax.lang.model.element.AnnotationMirror fieldAnno = getAnnotationMirror(field, "cn.kunter" +
+                    AnnotationMirror fieldAnno = getAnnotationMirror(field, "cn.kunter" +
                             ".mybatis.pure.annotation.TableField");
                     if (fieldAnno != null && "false".equals(getAnnotationValue(fieldAnno, "exist"))) {
                         continue;
@@ -101,8 +106,8 @@ public class EntityProcessor extends AbstractProcessor {
         }
     }
 
-    private javax.lang.model.element.AnnotationMirror getAnnotationMirror(Element element, String annotationClassName) {
-        for (javax.lang.model.element.AnnotationMirror m : element.getAnnotationMirrors()) {
+    private AnnotationMirror getAnnotationMirror(Element element, String annotationClassName) {
+        for (AnnotationMirror m : element.getAnnotationMirrors()) {
             if (m.getAnnotationType().toString().equals(annotationClassName)) {
                 return m;
             }
@@ -110,7 +115,7 @@ public class EntityProcessor extends AbstractProcessor {
         return null;
     }
 
-    private String getAnnotationValue(javax.lang.model.element.AnnotationMirror annotationMirror, String key) {
+    private String getAnnotationValue(AnnotationMirror annotationMirror, String key) {
         for (var entry : annotationMirror.getElementValues().entrySet()) {
             if (entry.getKey().getSimpleName().toString().equals(key)) {
                 return entry.getValue().getValue().toString();

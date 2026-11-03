@@ -132,6 +132,8 @@ public class SupportClassGenerator {
             return entityPackage.substring(0, entityPackage.length() - 7) + ".mapper.support";
         } else if (entityPackage.endsWith(".pojo")) {
             return entityPackage.substring(0, entityPackage.length() - 5) + ".mapper.support";
+        } else if (entityPackage.endsWith(".eo")) {
+            return entityPackage.substring(0, entityPackage.length() - 3) + ".dao.support";
         }
         return entityPackage + ".mapper.support";
     }

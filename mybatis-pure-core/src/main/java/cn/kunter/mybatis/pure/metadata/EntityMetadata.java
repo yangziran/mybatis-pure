@@ -3,10 +3,7 @@ package cn.kunter.mybatis.pure.metadata;
 import org.mybatis.dynamic.sql.AliasableSqlTable;
 import org.mybatis.dynamic.sql.BasicColumn;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -130,8 +127,7 @@ public final class EntityMetadata {
         if (cachedColumns == null) {
             synchronized (this) {
                 if (cachedColumns == null) {
-                    cachedColumns =
-                            java.util.Collections.unmodifiableList(new java.util.ArrayList<>(propertyColumnMap.values()));
+                    cachedColumns = Collections.unmodifiableList(new ArrayList<>(propertyColumnMap.values()));
                 }
             }
         }
@@ -159,28 +155,28 @@ public final class EntityMetadata {
      * @return 用于插入的列集合
      */
     public List<ColumnMetadata> insertColumns() {
-        return java.util.Collections.unmodifiableList(insertColumns);
+        return Collections.unmodifiableList(insertColumns);
     }
 
     /**
      * @return 用于更新的列集合
      */
     public List<ColumnMetadata> updateColumns() {
-        return java.util.Collections.unmodifiableList(updateColumns);
+        return Collections.unmodifiableList(updateColumns);
     }
 
     /**
      * @return 插入时需填充的列集合
      */
     public List<ColumnMetadata> insertFillColumns() {
-        return java.util.Collections.unmodifiableList(insertFillColumns);
+        return Collections.unmodifiableList(insertFillColumns);
     }
 
     /**
      * @return 更新时需填充的列集合
      */
     public List<ColumnMetadata> updateFillColumns() {
-        return java.util.Collections.unmodifiableList(updateFillColumns);
+        return Collections.unmodifiableList(updateFillColumns);
     }
 
     /**

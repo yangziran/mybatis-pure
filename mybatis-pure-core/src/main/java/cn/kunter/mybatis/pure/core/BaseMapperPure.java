@@ -29,6 +29,7 @@ import org.mybatis.dynamic.sql.where.WhereApplier;
 
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * 纯粹的 MyBatis Mapper 增强基座。 提供了防全表更新的防御性 API、自动织入逻辑删除/数据权限的全量条件钩子，以及选择性更新能力。
@@ -40,8 +41,7 @@ public interface BaseMapperPure<T> {
     // 0. Provider 原语 (严禁暴露给上层业务直接调用)
     // ==========================================
 
-    java.util.regex.Pattern WHERE_PATTERN = java.util.regex.Pattern.compile("\\bwhere\\b",
-            java.util.regex.Pattern.CASE_INSENSITIVE);
+    Pattern WHERE_PATTERN = Pattern.compile("\\bwhere\\b", Pattern.CASE_INSENSITIVE);
 
     /**
      * 判断 SQL 语句中是否包含独立的 WHERE 关键字（忽略大小写）
@@ -165,6 +165,62 @@ public interface BaseMapperPure<T> {
             whereApplier.accept(whereBuilder);
         }
         return __executeSelectMany(builder.build().render(RenderingStrategies.MYBATIS3));
+    }
+
+    /**
+     * 根据条件查询多条记录（支持排序，不分页）
+     * @param whereApplier WHERE 条件构造器
+     * @param sortColumn 排序字段（为 null 则不排序）
+     * @param descending 是否降序
+     * @return 实体列表
+     */
+    default List<T> select(Consumer<QueryExpressionDSL<SelectModel>.QueryExpressionWhereBuilder> whereApplier,
+                           SqlColumn<?> sortColumn, boolean descending) {
+        var builder = SqlBuilder.select(columns()).from(table());
+        builder.configureStatement(c -> c.setNonRenderingWhereClauseAllowed(true));
+        var whereBuilder = builder.where();
+
+        List<AndOrCriteriaGroup> filters = getGlobalFilters();
+        if (filters != null && !filters.isEmpty()) {
+            whereBuilder.and(filters);
+        }
+
+        if (whereApplier != null) {
+            whereApplier.accept(whereBuilder);
+        }
+
+        var queryDsl = sortColumn != null ? builder.orderBy(descending ? sortColumn.descending() : sortColumn) :
+                builder;
+        return __executeSelectMany(queryDsl.build().render(RenderingStrategies.MYBATIS3));
+    }
+
+    /**
+     * 根据条件分页查询多条记录（支持排序与分页）
+     * @param whereApplier WHERE 条件构造器
+     * @param sortColumn 排序字段（为 null 则不排序）
+     * @param descending 是否降序
+     * @param offset 分页偏移量
+     * @param limit 每页数量
+     * @return 实体列表
+     */
+    default List<T> selectPage(Consumer<QueryExpressionDSL<SelectModel>.QueryExpressionWhereBuilder> whereApplier,
+                               SqlColumn<?> sortColumn, boolean descending, long offset, long limit) {
+        var builder = SqlBuilder.select(columns()).from(table());
+        builder.configureStatement(c -> c.setNonRenderingWhereClauseAllowed(true));
+        var whereBuilder = builder.where();
+
+        List<AndOrCriteriaGroup> filters = getGlobalFilters();
+        if (filters != null && !filters.isEmpty()) {
+            whereBuilder.and(filters);
+        }
+
+        if (whereApplier != null) {
+            whereApplier.accept(whereBuilder);
+        }
+
+        var queryDsl = sortColumn != null ? builder.orderBy(descending ? sortColumn.descending() : sortColumn) :
+                builder;
+        return __executeSelectMany(queryDsl.limit(limit).offset(offset).build().render(RenderingStrategies.MYBATIS3));
     }
 
     /**
@@ -322,6 +378,53 @@ public interface BaseMapperPure<T> {
     }
 
     /**
+     * 根据主键全字段更新记录（包含 null 字段，用于显式置空场景），自动触发审计填充
+     * @param entity 实体对象
+     * @return 影响行数
+     */
+    @SuppressWarnings("unchecked")
+    default int updateByIdAll(T entity) {
+        SpiManager.getAuditFillHandlers().forEach(h -> h.fillUpdate(entity, metadata()));
+        SqlColumn<Object> idCol = (SqlColumn<Object>) metadata().idColumn()
+                .orElseThrow(() -> new IllegalArgumentException("No @TableId found for " + metadata().entityType()
+                        .getName())).column();
+
+        Object idValue = null;
+        try {
+            idValue = metadata().idColumn().get().field().get(entity);
+        } catch (IllegalAccessException e) {
+            throw new MyBatisPureException("无法读取实体主键值", e);
+        }
+
+        if (idValue == null) {
+            throw new IllegalArgumentException("ID value cannot be null for updateByIdAll");
+        }
+
+        var builder = SqlBuilder.update(table());
+
+        // 全字段更新 (含 null 字段, null 值生成 = null 置空)
+        for (ColumnMetadata colMeta : metadata().columns()) {
+            if (colMeta.isId()) continue;
+            try {
+                Object val = colMeta.field().get(entity);
+                builder.set((SqlColumn<Object>) colMeta.column()).equalToOrNull(val);
+            } catch (IllegalAccessException e) {
+                throw new MyBatisPureException("无法读取实体字段值: " + colMeta.property(), e);
+            }
+        }
+
+        var whereBuilder = builder.where(idCol, SqlBuilder.isEqualTo(idValue));
+
+        List<AndOrCriteriaGroup> filters = getGlobalFilters();
+        if (filters != null && !filters.isEmpty()) {
+            whereBuilder.and(filters);
+        }
+
+        UpdateStatementProvider provider = builder.build().render(RenderingStrategies.MYBATIS3);
+        return __executeUpdate(provider);
+    }
+
+    /**
      * 根据条件更新记录，防全表更新
      * @param applier 更新条件构造器
      * @return 影响行数
@@ -408,10 +511,7 @@ public interface BaseMapperPure<T> {
             var builder = SqlBuilder.update(table());
             builder.set((SqlColumn<Object>) colMeta.column()).equalTo(colMeta.logicDeletedValue());
 
-            var whereBuilder = builder.where();
-            if (whereApplier != null) {
-                whereBuilder = builder.applyWhere(whereApplier);
-            }
+            var whereBuilder = whereApplier != null ? builder.applyWhere(whereApplier) : builder.where();
 
             List<AndOrCriteriaGroup> filters = getGlobalFilters();
             if (filters != null && !filters.isEmpty()) {
@@ -427,10 +527,7 @@ public interface BaseMapperPure<T> {
             var builder = SqlBuilder.deleteFrom(table());
             builder.configureStatement(c -> c.setNonRenderingWhereClauseAllowed(true));
 
-            var whereBuilder = builder.where();
-            if (whereApplier != null) {
-                whereBuilder = builder.applyWhere(whereApplier);
-            }
+            var whereBuilder = whereApplier != null ? builder.applyWhere(whereApplier) : builder.where();
 
             List<AndOrCriteriaGroup> filters = getGlobalFilters();
             if (filters != null && !filters.isEmpty()) {
@@ -460,10 +557,7 @@ public interface BaseMapperPure<T> {
             var builder = SqlBuilder.update(table());
             builder.set((SqlColumn<Object>) colMeta.column()).equalTo(colMeta.logicDeletedValue());
 
-            var whereBuilder = builder.where();
-            if (whereApplier != null) {
-                whereBuilder = builder.applyWhere(whereApplier);
-            }
+            var whereBuilder = whereApplier != null ? builder.applyWhere(whereApplier) : builder.where();
 
             List<AndOrCriteriaGroup> filters = getGlobalFilters();
             if (filters != null && !filters.isEmpty()) {
@@ -474,10 +568,7 @@ public interface BaseMapperPure<T> {
             var builder = SqlBuilder.deleteFrom(table());
             builder.configureStatement(c -> c.setNonRenderingWhereClauseAllowed(true));
 
-            var whereBuilder = builder.where();
-            if (whereApplier != null) {
-                whereBuilder = builder.applyWhere(whereApplier);
-            }
+            var whereBuilder = whereApplier != null ? builder.applyWhere(whereApplier) : builder.where();
 
             List<AndOrCriteriaGroup> filters = getGlobalFilters();
             if (filters != null && !filters.isEmpty()) {

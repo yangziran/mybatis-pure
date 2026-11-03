@@ -1,6 +1,7 @@
 package cn.kunter.mybatis.pure.metadata;
 
 import cn.kunter.mybatis.pure.core.BaseMapperPure;
+import cn.kunter.mybatis.pure.exception.MyBatisPureException;
 import cn.kunter.mybatis.pure.util.GenericUtils;
 
 import java.lang.reflect.Type;
@@ -40,7 +41,7 @@ public final class MapperMetadataRegistry {
         if (types != null && types.length > 0 && types[0] instanceof Class<?> entityClass) {
             return MetadataCache.get(entityClass);
         }
-        throw new cn.kunter.mybatis.pure.exception.MyBatisPureException("无法从 Mapper 接口解析实体泛型: " + mapperInterface.getName());
+        throw new MyBatisPureException("无法从 Mapper 接口解析实体泛型: " + mapperInterface.getName());
     }
 
 }
