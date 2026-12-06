@@ -211,8 +211,38 @@ public void updateUsername(Long userId, String newName) {
 }
 ```
 
+#### 6.3 显式乐观锁与悲观锁
+
+- 实体版本字段使用 Pure `@Version`；`updateByIdWithVersion(entity)` 以主键和旧版本为条件，成功时写入下一版本，冲突返回0；
+- 需要显式清空可空列时使用 `updateByIdAllWithVersion(entity)`，它同样执行旧版本校验，但会写入非主键字段的 null；
+- 带 Pure `@Version` 的实体调用普通 `updateById/updateByIdAll` 会直接失败，防止绕过版本条件；
+- 悲观锁使用 `selectByIdForUpdate(id)`，必须在事务内调用；不要虚构 `UPDATE ... FOR UPDATE` 语法。
+
+#### 6.4 页面分页与游标批读
+
+```java
+QuerySpec query = QuerySpec.empty()
+        .and(username, isLikeWhenPresent(keyword))
+        .orderBy(id.descending());
+
+PageResult<User> page = userMapper.selectPage(query, PageRequest.of(1, 20));
+```
+
+- 页面默认最大100条，可通过 `PageRequest.withMaxPageSize` 按场景覆盖；COUNT 可关闭，未执行 COUNT 时 `total=null`；
+- COUNT 与数据查询共享 `QuerySpec` 和全局过滤条件；页面必须提供排序，建议追加唯一主键兜底；
+- 批量导出使用 `BatchQueryRequest`，默认单批上限2000，不与页面100条共用；`processBatches` 使用数值主键游标、最大总行数和回调处理，不执行 COUNT。
+
+#### 6.5 批量插入与数据库默认值
+
+- `insertBatch` 保留原有全列映射语义；
+- `insertBatchSelective` 按非空列分组并分批执行，避免 null 覆盖数据库 DEFAULT；默认单批500，允许在1到2000之间调整。
+
+分页和锁均采用显式 API，不依赖 PageHelper、ThreadLocal 或全局分页拦截器。
+
 ## ⚙️ 核心注解说明
 
+- **`@Version`**
+  标记乐观锁字段。`updateByIdWithVersion` 强制使用旧版本条件并写入下一版本；普通按ID更新不得绕过。
 - **`@Table`**
   标注在实体类上，用于声明数据库表。
     - `value`: 指定数据库表名。
@@ -232,6 +262,10 @@ SPI 桥接）：
 1. **自动审计填充 (`AuditFillHandler`)**：全局接管插入与更新时刻的操作人、更新时间注入。
 2. **全局数据过滤 (`DataFilterHandler`)**：轻松实现租户隔离，为所有查询/修改请求自动带上 `tenant_id = ?` 条件。
 3. **自定义转换器 (`DtoMapperHandler`)**：支持使用 MapStruct 或 Orika 等接管 Entity 与 DTO 间的双向转化。
+
+## 🎯 测试与贡献
+
+Core 已提供 H2 MySQL 模式的行为测试，覆盖元数据继承、CRUD、逻辑删除、全局过滤、审计/DTO SPI、批量默认值、乐观锁、悲观锁、页面分页和游标批读；Starter 另有 Spring 上下文桥接测试。修改公开 API 前必须先补或更新对应测试。真实 MySQL 集成仍作为独立验收环境，不用 H2 替代。
 
 ## 🎯 贡献与支持 (Contributing)
 

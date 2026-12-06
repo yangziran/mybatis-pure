@@ -24,6 +24,7 @@ public final class EntityMetadata {
      * 分类缓存以提升运行时性能
      */
     private ColumnMetadata idColumn;
+    private ColumnMetadata versionColumn;
     private ColumnMetadata logicDeleteColumn;
 
     private volatile List<ColumnMetadata> cachedColumns;
@@ -48,6 +49,9 @@ public final class EntityMetadata {
 
         if (metadata.isId()) {
             this.idColumn = metadata;
+        }
+        if (metadata.isVersion()) {
+            this.versionColumn = metadata;
         }
 
         /* 除了主键自增和特定排除外，通常加入到 insertColumns */
@@ -118,6 +122,18 @@ public final class EntityMetadata {
      */
     public Optional<ColumnMetadata> idColumn() {
         return Optional.ofNullable(idColumn);
+    }
+
+    /**
+     * @return 乐观锁版本列元数据（可选）
+     */
+    public Optional<ColumnMetadata> versionColumn() {
+        return Optional.ofNullable(versionColumn);
+    }
+
+    /** 设置版本列元数据 */
+    void setVersionColumn(ColumnMetadata metadata) {
+        this.versionColumn = metadata;
     }
 
     /**

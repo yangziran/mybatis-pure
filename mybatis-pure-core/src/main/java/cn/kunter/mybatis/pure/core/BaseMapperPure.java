@@ -4,6 +4,10 @@ import cn.kunter.mybatis.pure.exception.MyBatisPureException;
 import cn.kunter.mybatis.pure.metadata.ColumnMetadata;
 import cn.kunter.mybatis.pure.metadata.EntityMetadata;
 import cn.kunter.mybatis.pure.metadata.MapperMetadataRegistry;
+import cn.kunter.mybatis.pure.query.BatchQueryRequest;
+import cn.kunter.mybatis.pure.query.PageRequest;
+import cn.kunter.mybatis.pure.query.PageResult;
+import cn.kunter.mybatis.pure.query.QuerySpec;
 import cn.kunter.mybatis.pure.spi.SpiManager;
 import org.apache.ibatis.annotations.DeleteProvider;
 import org.apache.ibatis.annotations.InsertProvider;
@@ -36,6 +40,9 @@ import java.util.regex.Pattern;
  * @param <T> 实体类型
  */
 public interface BaseMapperPure<T> {
+
+    /** 单次批量插入的最大记录数，防止 SQL 和驱动包无限膨胀。 */
+    long MAX_INSERT_BATCH_SIZE = 2000;
 
     // ==========================================
     // 0. Provider 原语 (严禁暴露给上层业务直接调用)
@@ -223,6 +230,77 @@ public interface BaseMapperPure<T> {
         return __executeSelectMany(queryDsl.limit(limit).offset(offset).build().render(RenderingStrategies.MYBATIS3));
     }
 
+    /** 页面分页：稳定排序、可选 COUNT、偏移量安全计算；严格一致性由调用方只读事务保证。 */
+    default PageResult<T> selectPage(QuerySpec querySpec, PageRequest request) {
+        Objects.requireNonNull(querySpec, "查询条件不能为空");
+        Objects.requireNonNull(request, "分页请求不能为空");
+        if (!querySpec.hasOrder()) {
+            throw new IllegalArgumentException("页面分页必须指定稳定排序，并建议追加唯一主键作为兜底");
+        }
+        Long total = request.countTotal() ? count(querySpec) : null;
+        long offset = request.offset();
+        if (total != null && offset >= total) {
+            return new PageResult<>(List.of(), total, request.pageNo(), request.pageSize(), false);
+        }
+        long fetchSize = request.countTotal() ? request.pageSize() : Math.addExact(request.pageSize(), 1);
+        List<T> records = new ArrayList<>(select(querySpec, offset, fetchSize));
+        boolean hasNext;
+        if (total != null) {
+            hasNext = offset + records.size() < total;
+        } else {
+            hasNext = records.size() > request.pageSize();
+            if (hasNext) {
+                records.remove(records.size() - 1);
+            }
+        }
+        return new PageResult<>(records, total, request.pageNo(), request.pageSize(), hasNext);
+    }
+
+    /** 按数值主键游标读取一批数据，不执行 COUNT；afterId 为首轮传 null。 */
+    default List<T> selectBatch(QuerySpec querySpec, BatchQueryRequest request, Long afterId) {
+        Objects.requireNonNull(querySpec, "查询条件不能为空");
+        Objects.requireNonNull(request, "批读请求不能为空");
+        ColumnMetadata idMeta = metadata().idColumn()
+                .orElseThrow(() -> new IllegalArgumentException("游标批读要求实体存在数值主键"));
+        SqlColumn<Object> idColumn = (SqlColumn<Object>) idMeta.column();
+        QuerySpec batchSpec = querySpec.clearOrder();
+        if (afterId != null) {
+            batchSpec = batchSpec.and(idColumn, SqlBuilder.isGreaterThan(afterId));
+        }
+        batchSpec = batchSpec.orderBy(idColumn);
+        return select(batchSpec, 0, request.batchSize());
+    }
+
+    /** 游标分批处理，避免导出时把全表或大 OFFSET 结果一次性载入内存。 */
+    default long processBatches(QuerySpec querySpec, BatchQueryRequest request, Consumer<List<T>> consumer) {
+        Objects.requireNonNull(consumer, "批处理器不能为空");
+        long processed = 0;
+        Long afterId = null;
+        while (processed < request.maxRows()) {
+            long fetchSize = Math.min(request.batchSize(), request.maxRows() - processed);
+            List<T> batch = selectBatch(querySpec, request.withBatchSize(fetchSize), afterId);
+            if (batch.isEmpty()) {
+                break;
+            }
+            consumer.accept(List.copyOf(batch));
+            processed += batch.size();
+            Object lastId;
+            try {
+                lastId = metadata().idColumn().orElseThrow().field().get(batch.get(batch.size() - 1));
+            } catch (IllegalAccessException e) {
+                throw new MyBatisPureException("无法读取游标批读主键", e);
+            }
+            if (!(lastId instanceof Number number)) {
+                throw new MyBatisPureException("游标批读仅支持数值主键");
+            }
+            afterId = number.longValue();
+            if (batch.size() < fetchSize) {
+                break;
+            }
+        }
+        return processed;
+    }
+
     /**
      * 根据条件查询单条记录
      * @param whereApplier WHERE 条件构造器
@@ -255,6 +333,22 @@ public interface BaseMapperPure<T> {
                 .orElseThrow(() -> new IllegalArgumentException("No @TableId found for " + metadata().entityType()
                         .getName())).column();
         return selectOne(c -> c.and(idCol, SqlBuilder.isEqualTo(id)));
+    }
+
+    /** 按主键执行悲观锁查询，必须在事务中调用；UPDATE 不使用 FOR UPDATE 后缀。 */
+    default Optional<T> selectByIdForUpdate(Object id) {
+        Objects.requireNonNull(id, "主键不能为空");
+        SqlColumn<Object> idCol = (SqlColumn<Object>) metadata().idColumn()
+                .orElseThrow(() -> new IllegalArgumentException("No @TableId found for " + metadata().entityType()
+                        .getName())).column();
+        var builder = SqlBuilder.select(columns()).from(table());
+        var whereBuilder = builder.where();
+        List<AndOrCriteriaGroup> filters = getGlobalFilters();
+        if (!filters.isEmpty()) {
+            whereBuilder.and(filters);
+        }
+        whereBuilder.and(idCol, SqlBuilder.isEqualTo(id));
+        return __executeSelectOne(whereBuilder.forUpdate().build().render(RenderingStrategies.MYBATIS3));
     }
 
     // ==========================================
@@ -304,6 +398,55 @@ public interface BaseMapperPure<T> {
         });
     }
 
+    /** 选择性批量插入：按非空列分组，保留数据库 DEFAULT，并限制单批大小。 */
+    default int insertBatchSelective(Collection<? extends T> entities) {
+        return insertBatchSelective(entities, 500);
+    }
+
+    default int insertBatchSelective(Collection<? extends T> entities, int batchSize) {
+        if (entities == null || entities.isEmpty()) {
+            return 0;
+        }
+        if (batchSize < 1 || batchSize > MAX_INSERT_BATCH_SIZE) {
+            throw new IllegalArgumentException("批量插入大小必须在1到2000之间");
+        }
+        Map<List<String>, List<T>> groups = new LinkedHashMap<>();
+        Map<List<String>, List<ColumnMetadata>> groupColumns = new HashMap<>();
+        for (T entity : entities) {
+            if (entity == null) {
+                throw new MyBatisPureException("批量插入不允许包含null实体");
+            }
+            T current = entity;
+            SpiManager.getAuditFillHandlers().forEach(h -> h.fillInsert(current, metadata()));
+            List<ColumnMetadata> nonNullColumns = new ArrayList<>();
+            for (ColumnMetadata colMeta : metadata().columns()) {
+                try {
+                    if (colMeta.field().get(current) != null) {
+                        nonNullColumns.add(colMeta);
+                    }
+                } catch (IllegalAccessException e) {
+                    throw new MyBatisPureException("无法读取实体字段值: " + colMeta.property(), e);
+                }
+            }
+            if (nonNullColumns.isEmpty()) {
+                throw new MyBatisPureException("批量插入实体至少需要一个非空字段");
+            }
+            List<String> key = nonNullColumns.stream().map(ColumnMetadata::property).toList();
+            groups.computeIfAbsent(key, ignored -> new ArrayList<>()).add(current);
+            groupColumns.putIfAbsent(key, nonNullColumns);
+        }
+        int affected = 0;
+        for (Map.Entry<List<String>, List<T>> group : groups.entrySet()) {
+            List<T> values = group.getValue();
+            List<ColumnMetadata> columns = groupColumns.get(group.getKey());
+            for (int start = 0; start < values.size(); start += batchSize) {
+                int end = Math.min(values.size(), start + batchSize);
+                affected += insertBatchColumns(new ArrayList<>(values.subList(start, end)), columns);
+            }
+        }
+        return affected;
+    }
+
     // ==========================================
     // 4. 更新操作 (Update) - 强安全网守护
     // ==========================================
@@ -335,6 +478,7 @@ public interface BaseMapperPure<T> {
      */
     @SuppressWarnings("unchecked")
     default int updateById(T entity) {
+        rejectVersionBypass("updateById");
         SpiManager.getAuditFillHandlers().forEach(h -> h.fillUpdate(entity, metadata()));
         SqlColumn<Object> idCol = (SqlColumn<Object>) metadata().idColumn()
                 .orElseThrow(() -> new IllegalArgumentException("No @TableId found for " + metadata().entityType()
@@ -377,6 +521,62 @@ public interface BaseMapperPure<T> {
         return __executeUpdate(provider);
     }
 
+    /** 选择性乐观锁更新：WHERE 同时限定主键和旧版本，成功时写入下一版本。 */
+    default int updateByIdWithVersion(T entity) {
+        return updateByIdWithVersion(entity, true);
+    }
+
+    /** 全字段乐观锁更新：非主键字段包含 null，用于需要显式清空列的场景。 */
+    default int updateByIdAllWithVersion(T entity) {
+        return updateByIdWithVersion(entity, false);
+    }
+
+    private int updateByIdWithVersion(T entity, boolean selective) {
+        Objects.requireNonNull(entity, "更新实体不能为空");
+        SpiManager.getAuditFillHandlers().forEach(h -> h.fillUpdate(entity, metadata()));
+        ColumnMetadata idMeta = metadata().idColumn()
+                .orElseThrow(() -> new IllegalArgumentException("乐观锁更新要求存在@TableId"));
+        ColumnMetadata versionMeta = metadata().versionColumn()
+                .orElseThrow(() -> new IllegalArgumentException("乐观锁更新要求存在Pure @Version"));
+        try {
+            Object idValue = idMeta.field().get(entity);
+            Object versionValue = versionMeta.field().get(entity);
+            if (idValue == null || !(versionValue instanceof Number expectedVersion)) {
+                throw new IllegalArgumentException("主键和版本号不能为空，版本号必须是数值");
+            }
+            Object nextVersion;
+            if (expectedVersion instanceof Integer) {
+                nextVersion = Math.addExact(expectedVersion.intValue(), 1);
+            } else if (expectedVersion instanceof Long) {
+                nextVersion = Math.addExact(expectedVersion.longValue(), 1);
+            } else {
+                throw new IllegalArgumentException("乐观锁版本仅支持Integer或Long");
+            }
+            var builder = SqlBuilder.update(table());
+            for (ColumnMetadata colMeta : metadata().columns()) {
+                if (colMeta.isId() || colMeta.isVersion()) {
+                    continue;
+                }
+                Object value = colMeta.field().get(entity);
+                if (value != null) {
+                    builder.set((SqlColumn<Object>) colMeta.column()).equalTo(value);
+                } else if (!selective) {
+                    builder.set((SqlColumn<Object>) colMeta.column()).equalToOrNull(value);
+                }
+            }
+            builder.set((SqlColumn<Object>) versionMeta.column()).equalTo(nextVersion);
+            var whereBuilder = builder.where((SqlColumn<Object>) idMeta.column(), SqlBuilder.isEqualTo(idValue))
+                    .and((SqlColumn<Object>) versionMeta.column(), SqlBuilder.isEqualTo(expectedVersion));
+            List<AndOrCriteriaGroup> filters = getGlobalFilters();
+            if (!filters.isEmpty()) {
+                whereBuilder.and(filters);
+            }
+            return __executeUpdate(builder.build().render(RenderingStrategies.MYBATIS3));
+        } catch (IllegalAccessException e) {
+            throw new MyBatisPureException("无法读取乐观锁更新字段", e);
+        }
+    }
+
     /**
      * 根据主键全字段更新记录（包含 null 字段，用于显式置空场景），自动触发审计填充
      * @param entity 实体对象
@@ -384,6 +584,7 @@ public interface BaseMapperPure<T> {
      */
     @SuppressWarnings("unchecked")
     default int updateByIdAll(T entity) {
+        rejectVersionBypass("updateByIdAll");
         SpiManager.getAuditFillHandlers().forEach(h -> h.fillUpdate(entity, metadata()));
         SqlColumn<Object> idCol = (SqlColumn<Object>) metadata().idColumn()
                 .orElseThrow(() -> new IllegalArgumentException("No @TableId found for " + metadata().entityType()
@@ -434,15 +635,17 @@ public interface BaseMapperPure<T> {
         var builder = SqlBuilder.update(table());
         if (applier != null) applier.accept(builder);
 
+        // 先验证调用方自己的条件，禁止用逻辑删除/租户过滤把无条件更新伪装成安全更新。
+        UpdateStatementProvider userStatement = builder.build().render(RenderingStrategies.MYBATIS3);
+        if (!containsWhereClause(userStatement.getUpdateStatement())) {
+            throw new IllegalStateException("【安全阻断】常规 update 操作必须包含调用方 where 条件。若确需全表更新，请显式调用 updateAll 方法！");
+        }
         List<AndOrCriteriaGroup> filters = getGlobalFilters();
         if (filters != null && !filters.isEmpty()) {
             builder.where().and(filters);
         }
 
         UpdateStatementProvider provider = builder.build().render(RenderingStrategies.MYBATIS3);
-        if (!containsWhereClause(provider.getUpdateStatement())) {
-            throw new IllegalStateException("【安全阻断】常规 update 操作必须包含 where 条件。若确需全表更新，请显式调用 updateAll 方法！");
-        }
         return __executeUpdate(provider);
     }
 
@@ -506,6 +709,10 @@ public interface BaseMapperPure<T> {
      * @throws IllegalStateException 如果没有 WHERE 条件
      */
     default int delete(WhereApplier whereApplier) {
+        if (whereApplier == null || (whereApplier.initialCriterion() instanceof NullCriterion
+                && whereApplier.subCriteria().isEmpty())) {
+            throw new IllegalStateException("【安全阻断】常规 delete 操作必须包含调用方 where 条件。若确需全表删除，请显式调用 deleteAll 方法！");
+        }
         if (metadata().logicDeleteColumn().isPresent()) {
             var colMeta = metadata().logicDeleteColumn().get();
             var builder = SqlBuilder.update(table());
@@ -539,6 +746,52 @@ public interface BaseMapperPure<T> {
                 throw new IllegalStateException("【安全阻断】常规 delete 操作必须包含 where 条件。若确需全表清空，请显式调用 deleteAll 方法！");
             }
             return __executeDelete(provider);
+        }
+    }
+
+    /** 合并全局过滤与调用方条件，COUNT 和数据查询必须使用本方法。 */
+    private List<AndOrCriteriaGroup> combinedCriteria(QuerySpec querySpec) {
+        List<AndOrCriteriaGroup> values = new ArrayList<>(getGlobalFilters());
+        values.addAll(querySpec.criteria());
+        return values;
+    }
+
+    private long count(QuerySpec querySpec) {
+        var builder = SqlBuilder.countFrom(table());
+        builder.configureStatement(c -> c.setNonRenderingWhereClauseAllowed(true));
+        var whereBuilder = builder.where();
+        List<AndOrCriteriaGroup> criteria = combinedCriteria(querySpec);
+        if (!criteria.isEmpty()) {
+            whereBuilder.and(criteria);
+        }
+        return __executeCount(builder.build().render(RenderingStrategies.MYBATIS3));
+    }
+
+    private List<T> select(QuerySpec querySpec, long offset, long limit) {
+        var builder = SqlBuilder.select(columns()).from(table());
+        builder.configureStatement(c -> c.setNonRenderingWhereClauseAllowed(true));
+        var whereBuilder = builder.where();
+        List<AndOrCriteriaGroup> criteria = combinedCriteria(querySpec);
+        if (!criteria.isEmpty()) {
+            whereBuilder.and(criteria);
+        }
+        var queryDsl = querySpec.hasOrder() ? builder.orderBy(querySpec.orderBy()) : builder;
+        return __executeSelectMany(queryDsl.limit(limit).offset(offset).build().render(RenderingStrategies.MYBATIS3));
+    }
+
+    private int insertBatchColumns(Collection<T> entities, List<ColumnMetadata> columns) {
+        return MyBatis3Utils.insertMultiple(this::__executeInsertMultiple, entities, table(),
+                (MultiRowInsertDSL<T> c) -> {
+                    for (ColumnMetadata colMeta : columns) {
+                        c.map((SqlColumn<Object>) colMeta.column()).toProperty(colMeta.field().getName());
+                    }
+                    return c;
+                });
+    }
+
+    private void rejectVersionBypass(String method) {
+        if (metadata().versionColumn().isPresent()) {
+            throw new MyBatisPureException(method + " 不能绕过Pure @Version，请使用 updateByIdWithVersion");
         }
     }
 

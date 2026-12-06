@@ -19,6 +19,8 @@ public final class ColumnMetadata {
 
     private final boolean id;
 
+    private final boolean version;
+
     private final boolean insertFill;
 
     private final boolean updateFill;
@@ -36,6 +38,7 @@ public final class ColumnMetadata {
      * @param column DynamicSQL 列对象
      * @param javaType Java 类型
      * @param id 是否是主键
+     * @param version 是否是乐观锁版本字段
      * @param insertFill 是否在插入时填充
      * @param updateFill 是否在更新时填充
      * @param field Java 反射字段
@@ -43,13 +46,14 @@ public final class ColumnMetadata {
      * @param logicDeletedValue 逻辑删除时的已删除值
      */
     public ColumnMetadata(String property, String columnName, SqlColumn<?> column, Class<?> javaType, boolean id,
-                          boolean insertFill, boolean updateFill, Field field, Object logicUnDeletedValue,
+                          boolean version, boolean insertFill, boolean updateFill, Field field, Object logicUnDeletedValue,
                           Object logicDeletedValue) {
         this.property = property;
         this.columnName = columnName;
         this.column = column;
         this.javaType = javaType;
         this.id = id;
+        this.version = version;
         this.insertFill = insertFill;
         this.updateFill = updateFill;
         this.field = field;
@@ -90,6 +94,13 @@ public final class ColumnMetadata {
      */
     public boolean isId() {
         return id;
+    }
+
+    /**
+     * @return 是否为乐观锁版本字段
+     */
+    public boolean isVersion() {
+        return version;
     }
 
     /**

@@ -55,8 +55,10 @@ public final class MetadataCache {
                 field.setAccessible(true);
 
                 TableId idAnnotation = field.getAnnotation(TableId.class);
+                Version versionAnnotation = field.getAnnotation(Version.class);
 
                 boolean isId = idAnnotation != null;
+                boolean isVersion = versionAnnotation != null;
                 String overrideColumnName = null;
                 if (idAnnotation != null && !idAnnotation.value().isEmpty()) {
                     overrideColumnName = idAnnotation.value();
@@ -111,7 +113,7 @@ public final class MetadataCache {
                 }
 
                 ColumnMetadata colMeta = new ColumnMetadata(field.getName(), columnName, sqlColumn, field.getType(),
-                        isId, insertFill, updateFill, field, logicUnDeletedValue, logicDeletedValue);
+                        isId, isVersion, insertFill, updateFill, field, logicUnDeletedValue, logicDeletedValue);
 
                 metadata.addColumn(colMeta);
 
