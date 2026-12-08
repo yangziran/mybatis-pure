@@ -4,6 +4,8 @@ import cn.kunter.mybatis.pure.metadata.EntityMetadata;
 import cn.kunter.mybatis.pure.spi.AuditFillHandler;
 import cn.kunter.mybatis.pure.spring.autoconfigure.MybatisPureContextBridge;
 
+import java.util.List;
+
 /**
  * 基于 Spring 容器的审计字段填充处理器实现
  */
@@ -16,9 +18,11 @@ public class SpringAuditFillHandler implements AuditFillHandler {
      */
     @Override
     public void fillInsert(Object entity, EntityMetadata metadata) {
-        AuditFillHandler springBean = MybatisPureContextBridge.getBean(AuditFillHandler.class);
-        if (springBean != null && springBean != this) {
-            springBean.fillInsert(entity, metadata);
+        List<AuditFillHandler> springBeans = MybatisPureContextBridge.getBeans(AuditFillHandler.class);
+        for (AuditFillHandler springBean : springBeans) {
+            if (springBean != this) {
+                springBean.fillInsert(entity, metadata);
+            }
         }
     }
 
@@ -29,9 +33,11 @@ public class SpringAuditFillHandler implements AuditFillHandler {
      */
     @Override
     public void fillUpdate(Object entity, EntityMetadata metadata) {
-        AuditFillHandler springBean = MybatisPureContextBridge.getBean(AuditFillHandler.class);
-        if (springBean != null && springBean != this) {
-            springBean.fillUpdate(entity, metadata);
+        List<AuditFillHandler> springBeans = MybatisPureContextBridge.getBeans(AuditFillHandler.class);
+        for (AuditFillHandler springBean : springBeans) {
+            if (springBean != this) {
+                springBean.fillUpdate(entity, metadata);
+            }
         }
     }
 

@@ -254,6 +254,66 @@ PageResult<User> page = userMapper.selectPage(query, PageRequest.of(1, 20));
 - **`@LogicDelete`**
   标识逻辑删除字段。标记该注解后，框架会在查询和更新时自动织入过滤条件，并在调用删除方法时自动转为更新逻辑删除状态。
 
+## JSON TypeHandler 与字段加解密
+
+### mybatis-pure-json
+
+提供原 common-mybatis 的 `AbstractObjectTypeHandler` 与 `AbstractListTypeHandler`，Java FQCN 保持为
+`cn.kunter.common.tools.mybatis.*`，用于数据库 JSON 文本与对象/集合互转。
+
+```xml
+<dependency>
+    <groupId>cn.kunter.mybatis-pure</groupId>
+    <artifactId>mybatis-pure-json</artifactId>
+    <version>1.0.0</version>
+</dependency>
+```
+
+`@TableField` 可声明字段参数使用的 TypeHandler，APT 会同步生成 `.withTypeHandler(...)`：
+
+```java
+@TableField(typeHandler = UserJsonTypeHandler.class)
+private UserJson content;
+```
+
+TypeHandler 参数渲染覆盖 Pure 插入、更新及使用该列构造的条件。它不会自动创建 ResultMap，因此不能据此宣称
+`BaseMapperPure.select*` 已支持自定义 Handler 自动反序列化；XML resultMap 或显式 Results 中的 JSON 读写能力保持不变。
+JSON 编解码由 common-json 提供，宿主需按现有技术栈提供 Jackson 2 或 Jackson 3 引擎。
+
+### mybatis-pure-security
+
+提供原 common-security-mybatis/common-mybatis 的字段级落库加解密能力，原 FQCN、自动配置类名、配置前缀和
+`ENC_` 协议保持不变，默认关闭：
+
+```xml
+<dependency>
+    <groupId>cn.kunter.mybatis-pure</groupId>
+    <artifactId>mybatis-pure-security</artifactId>
+    <version>1.0.0</version>
+</dependency>
+```
+
+```yaml
+common:
+  security:
+    mybatis-encryptor:
+      enabled: true
+```
+
+已验证的支持边界：
+
+- 普通 MyBatis POJO/Map/List 参数，以及 Pure 单条插入、两种批量插入。
+- Pure `updateById`、`updateByIdAll` 和乐观锁按实体更新（需要开启自动配置并提供 Spring 桥接）。
+- 查询结果实体解密；普通审计先执行，加密后执行，ENC_ 幂等避免二次加密。
+- DSL `update/updateAll` 标量值及 SELECT/UPDATE/DELETE 的加密字段标量条件需调用方显式处理。
+- 不支持加密字段的明文模糊查询；Boot 自动配置与集成测试基线为 Spring Boot 4.1.1、MyBatis Starter 4.1.0。
+
+### 从 common-mybatis 迁移
+
+原 common-mybatis 的 JSON 能力使用 `cn.kunter.mybatis-pure:mybatis-pure-json`，字段加解密（含原
+common-security-mybatis）使用 `cn.kunter.mybatis-pure:mybatis-pure-security`。请先移除旧
+common-mybatis/common-security-mybatis JAR，禁止新旧实现同时存在。
+
 ## 🛠️ SPI 扩展桥接 (Spring 生态无缝对接)
 
 MyBatis-Pure 的所有扩展点都支持通过简单的 Spring Bean 声明直接接管（框架底层已在 `ApplicationContext` 初始化时自动打通

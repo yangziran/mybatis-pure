@@ -31,6 +31,8 @@ public final class ColumnMetadata {
 
     private final Object logicDeletedValue;
 
+    private final String typeHandler;
+
     /**
      * 构建列元数据
      * @param property 属性名
@@ -46,8 +48,32 @@ public final class ColumnMetadata {
      * @param logicDeletedValue 逻辑删除时的已删除值
      */
     public ColumnMetadata(String property, String columnName, SqlColumn<?> column, Class<?> javaType, boolean id,
-                          boolean version, boolean insertFill, boolean updateFill, Field field, Object logicUnDeletedValue,
+                          boolean version, boolean insertFill, boolean updateFill, Field field,
+                          Object logicUnDeletedValue,
                           Object logicDeletedValue) {
+        this(property, columnName, column, javaType, id, version, insertFill, updateFill, field, logicUnDeletedValue,
+                logicDeletedValue, null);
+    }
+
+    /**
+     * 构建包含 TypeHandler 的列元数据
+     * @param property 属性名
+     * @param columnName 列名
+     * @param column DynamicSQL 列对象
+     * @param javaType Java 类型
+     * @param id 是否是主键
+     * @param version 是否是乐观锁版本字段
+     * @param insertFill 是否在插入时填充
+     * @param updateFill 是否在更新时填充
+     * @param field Java 反射字段
+     * @param logicUnDeletedValue 逻辑删除时的未删除值
+     * @param logicDeletedValue 逻辑删除时的已删除值
+     * @param typeHandler TypeHandler 全限定名，未指定时为 null
+     */
+    public ColumnMetadata(String property, String columnName, SqlColumn<?> column, Class<?> javaType, boolean id,
+                          boolean version, boolean insertFill, boolean updateFill, Field field,
+                          Object logicUnDeletedValue,
+                          Object logicDeletedValue, String typeHandler) {
         this.property = property;
         this.columnName = columnName;
         this.column = column;
@@ -59,6 +85,7 @@ public final class ColumnMetadata {
         this.field = field;
         this.logicUnDeletedValue = logicUnDeletedValue;
         this.logicDeletedValue = logicDeletedValue;
+        this.typeHandler = typeHandler;
     }
 
     /**
@@ -136,6 +163,13 @@ public final class ColumnMetadata {
      */
     public Object logicDeletedValue() {
         return logicDeletedValue;
+    }
+
+    /**
+     * @return TypeHandler 全限定名，未指定时为 null
+     */
+    public String typeHandler() {
+        return typeHandler;
     }
 
 }

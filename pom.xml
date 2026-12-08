@@ -15,6 +15,8 @@
     <modules>
         <module>mybatis-pure-core</module>
         <module>mybatis-pure-apt</module>
+        <module>mybatis-pure-json</module>
+        <module>mybatis-pure-security</module>
         <module>mybatis-pure-spring-boot-starter</module>
     </modules>
 
@@ -27,6 +29,7 @@
 
         <mybatis.version>3.5.19</mybatis.version>
         <mybatis.dynamic.sql.version>2.0.0</mybatis.dynamic.sql.version>
+        <common-tools.version>0.0.1-SNAPSHOT</common-tools.version>
     </properties>
 
     <dependencyManagement>
@@ -41,6 +44,16 @@
                 <groupId>org.mybatis.dynamic-sql</groupId>
                 <artifactId>mybatis-dynamic-sql</artifactId>
                 <version>${mybatis.dynamic.sql.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>cn.kunter.common</groupId>
+                <artifactId>common-json</artifactId>
+                <version>${common-tools.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>cn.kunter.common</groupId>
+                <artifactId>common-security</artifactId>
+                <version>${common-tools.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

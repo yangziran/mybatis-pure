@@ -1,6 +1,8 @@
 package cn.kunter.mybatis.pure.metadata;
 
 import cn.kunter.mybatis.pure.annotation.*;
+import org.apache.ibatis.type.TypeHandler;
+import org.apache.ibatis.type.UnknownTypeHandler;
 import org.mybatis.dynamic.sql.SqlColumn;
 
 import java.lang.reflect.Field;
@@ -74,6 +76,14 @@ public final class MetadataCache {
                 }
 
                 SqlColumn<?> sqlColumn = table.column(columnName);
+                String typeHandler = null;
+                if (fieldAnnotation != null) {
+                    Class<? extends TypeHandler> handlerClass = fieldAnnotation.typeHandler();
+                    if (handlerClass != UnknownTypeHandler.class) {
+                        typeHandler = handlerClass.getName();
+                        sqlColumn = sqlColumn.withTypeHandler(typeHandler);
+                    }
+                }
 
                 boolean insertFill = false;
                 boolean updateFill = false;
@@ -113,7 +123,8 @@ public final class MetadataCache {
                 }
 
                 ColumnMetadata colMeta = new ColumnMetadata(field.getName(), columnName, sqlColumn, field.getType(),
-                        isId, isVersion, insertFill, updateFill, field, logicUnDeletedValue, logicDeletedValue);
+                        isId, isVersion, insertFill, updateFill, field, logicUnDeletedValue, logicDeletedValue,
+                        typeHandler);
 
                 metadata.addColumn(colMeta);
 

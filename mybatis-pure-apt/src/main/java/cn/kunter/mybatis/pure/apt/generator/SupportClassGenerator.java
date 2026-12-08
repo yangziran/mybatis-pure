@@ -5,6 +5,7 @@ import com.squareup.javapoet.*;
 import javax.annotation.processing.Filer;
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.lang.model.element.*;
+import javax.lang.model.type.TypeMirror;
 import javax.tools.Diagnostic;
 import java.io.IOException;
 import java.sql.JDBCType;
@@ -77,10 +78,16 @@ public class SupportClassGenerator {
 
             String jdbcType = inferJdbcType(fieldType);
 
-            FieldSpec columnField = FieldSpec.builder(ParameterizedTypeName.get(sqlColumnClass, fieldType), fieldName
-                            , Modifier.PUBLIC, Modifier.FINAL)
-                    .initializer("column($S, $T.$L)", columnName, JDBCType.class, jdbcType).build();
-            tableClassBuilder.addField(columnField);
+            FieldSpec.Builder columnField = FieldSpec.builder(ParameterizedTypeName.get(sqlColumnClass, fieldType),
+                    fieldName, Modifier.PUBLIC, Modifier.FINAL);
+            String typeHandler = getTypeHandler(field);
+            if (typeHandler == null) {
+                columnField.initializer("column($S, $T.$L)", columnName, JDBCType.class, jdbcType);
+            } else {
+                columnField.initializer("column($S, $T.$L).withTypeHandler($S)", columnName, JDBCType.class, jdbcType,
+                        typeHandler);
+            }
+            tableClassBuilder.addField(columnField.build());
         }
 
         // 构建外部 Support 类
@@ -171,6 +178,28 @@ public class SupportClassGenerator {
             if (val != null && !val.isEmpty()) return val;
         }
         return camelToSnake(fieldName);
+    }
+
+    /**
+     * 获取显式指定的 TypeHandler 全限定名
+     * @param field 字段元素
+     * @return TypeHandler 全限定名，未指定或未知处理器时返回 null
+     */
+    private String getTypeHandler(VariableElement field) {
+        AnnotationMirror fieldAnno = getAnnotationMirror(field, "cn.kunter.mybatis.pure.annotation.TableField");
+        if (fieldAnno == null) {
+            return null;
+        }
+        for (var entry : fieldAnno.getElementValues().entrySet()) {
+            if (entry.getKey().getSimpleName().contentEquals("typeHandler")
+                    && entry.getValue().getValue() instanceof TypeMirror typeMirror) {
+                String typeHandler = typeMirror.toString();
+                if (!"org.apache.ibatis.type.UnknownTypeHandler".equals(typeHandler)) {
+                    return typeHandler;
+                }
+            }
+        }
+        return null;
     }
 
     /**

@@ -1,5 +1,8 @@
 package cn.kunter.mybatis.pure.annotation;
 
+import org.apache.ibatis.type.TypeHandler;
+import org.apache.ibatis.type.UnknownTypeHandler;
+
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -26,5 +29,10 @@ public @interface TableField {
      * 字段自动填充策略（默认不处理）
      */
     FieldFill fill() default FieldFill.DEFAULT;
+
+    /**
+     * 字段参数使用的 TypeHandler，默认不指定
+     */
+    Class<? extends TypeHandler> typeHandler() default UnknownTypeHandler.class;
 
 }
