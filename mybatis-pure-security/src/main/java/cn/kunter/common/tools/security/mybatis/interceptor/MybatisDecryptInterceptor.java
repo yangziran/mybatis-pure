@@ -5,9 +5,9 @@ import cn.kunter.common.tools.security.core.EncryptContext;
 import cn.kunter.common.tools.security.core.EncryptorManager;
 import cn.kunter.common.tools.security.enums.AlgorithmType;
 import cn.kunter.common.tools.security.enums.EncodeType;
+import cn.kunter.common.tools.security.exception.SecurityException;
 import cn.kunter.common.tools.security.mybatis.properties.EncryptorProperties;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.ibatis.executor.resultset.ResultSetHandler;
 import org.apache.ibatis.plugin.Interceptor;
@@ -25,11 +25,11 @@ import java.util.Set;
 /**
  * MyBatis 出参解密拦截器
  * 拦截查询结果集，自动识别带有 @EncryptField 注解的字段并执行解密逻辑。
- * 仅处理携带 ENC_ 头部标识的密文，其余字段值原样保留。
+ * 仅处理携带 ENC_ 头部标识的密文，其余字段值原样保留；
+ * 解密失败抛出 {@link SecurityException} 快速失败，禁止返回密文或部分解密对象。
  * @author nature
  * @version 1.0 2026/12/5
  */
-@Slf4j
 @RequiredArgsConstructor
 @Intercepts({@Signature(type = ResultSetHandler.class, method = "handleResultSets", args = {Statement.class})})
 public class MybatisDecryptInterceptor implements Interceptor {
@@ -77,15 +77,17 @@ public class MybatisDecryptInterceptor implements Interceptor {
             return;
         }
 
-        try {
-            for (Field field : fields) {
+        for (Field field : fields) {
+            try {
                 Object val = field.get(sourceObject);
                 if (Objects.nonNull(val)) {
                     field.set(sourceObject, this.decryptField(String.valueOf(val), field));
                 }
+            } catch (Exception e) {
+                // 解密失败必须快速失败：吞掉异常会把 ENC_ 密文或半解密对象静默返回给业务方
+                throw new SecurityException("[安全模块] MyBatis字段解密失败, className: "
+                        + sourceObject.getClass().getCanonicalName() + ", field: " + field.getName(), e);
             }
-        } catch (Exception e) {
-            log.error("[安全模块] MyBatis字段解密失败, className: {}", sourceObject.getClass().getCanonicalName(), e);
         }
     }
 

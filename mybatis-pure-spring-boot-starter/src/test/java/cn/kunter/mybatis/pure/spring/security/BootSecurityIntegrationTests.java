@@ -111,7 +111,9 @@ class BootSecurityIntegrationTests {
                 assertEquals(1, encryptorManager.plaintextEncryptionCalls);
                 RawRow insertedRow = rawRow(session.getConnection(), 1L);
                 assertTrue(insertedRow.phone().startsWith(SecurityConstants.ENCRYPT_HEADER));
-                assertEquals(inserted.phone, insertedRow.phone());
+                // 写入完成后实体恢复明文，数据库保存密文
+                assertEquals("13800000000", inserted.phone);
+                assertNotEquals(inserted.phone, insertedRow.phone());
                 assertEquals("insert-audit", insertedRow.auditValue());
 
                 encryptorManager.reset();
@@ -129,7 +131,9 @@ class BootSecurityIntegrationTests {
                 assertEquals(1, encryptorManager.plaintextEncryptionCalls);
                 RawRow updatedRow = rawRow(session.getConnection(), 1L);
                 assertTrue(updatedRow.phone().startsWith(SecurityConstants.ENCRYPT_HEADER));
-                assertEquals(updated.phone, updatedRow.phone());
+                // 更新完成后实体恢复明文，数据库保存密文
+                assertEquals("13900000000", updated.phone);
+                assertNotEquals(updated.phone, updatedRow.phone());
                 assertEquals("update-audit", updatedRow.auditValue());
 
                 encryptorManager.reset();
@@ -147,6 +151,9 @@ class BootSecurityIntegrationTests {
                 assertEquals("batch", rawRow(session.getConnection(), 3L).name());
                 assertTrue(rawRow(session.getConnection(), 2L).phone().startsWith(SecurityConstants.ENCRYPT_HEADER));
                 assertTrue(rawRow(session.getConnection(), 3L).phone().startsWith(SecurityConstants.ENCRYPT_HEADER));
+                // 批量写入完成后实体同样恢复明文
+                assertEquals("13700000000", defaults.phone);
+                assertEquals("13700000001", custom.phone);
             }
         }
     }

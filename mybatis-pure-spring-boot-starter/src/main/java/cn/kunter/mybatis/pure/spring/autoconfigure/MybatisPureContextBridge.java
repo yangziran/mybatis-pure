@@ -42,9 +42,12 @@ public class MybatisPureContextBridge implements ApplicationContextInitializer<C
 
     /**
      * 按 Spring 排序契约获取指定类型的全部 Bean
+     * 上下文不存在（纯 MyBatis 环境）或容器中确实没有该类型 Bean 时返回空列表；
+     * 上下文存在但 Bean 解析失败（如已关闭、创建异常）时抛出异常，
+     * 避免数据过滤、审计等安全相关链路静默降级为空实现
      * @param clazz Bean 的类型
      * @param <T> Bean 类型泛型
-     * @return 有序 Bean 列表，如果上下文不可用则返回空列表
+     * @return 有序 Bean 列表
      */
     public static <T> List<T> getBeans(Class<T> clazz) {
         ConfigurableApplicationContext context = applicationContext;
@@ -54,7 +57,7 @@ public class MybatisPureContextBridge implements ApplicationContextInitializer<C
         try {
             return context.getBeanProvider(clazz).orderedStream().toList();
         } catch (Exception e) {
-            return Collections.emptyList();
+            throw new IllegalStateException("从 Spring 容器解析 " + clazz.getName() + " 失败，拒绝静默降级", e);
         }
     }
 

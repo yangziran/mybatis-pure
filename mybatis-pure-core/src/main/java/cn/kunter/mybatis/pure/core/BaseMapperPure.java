@@ -8,6 +8,7 @@ import cn.kunter.mybatis.pure.query.BatchQueryRequest;
 import cn.kunter.mybatis.pure.query.PageRequest;
 import cn.kunter.mybatis.pure.query.PageResult;
 import cn.kunter.mybatis.pure.query.QuerySpec;
+import cn.kunter.mybatis.pure.spi.AuditFillHandler;
 import cn.kunter.mybatis.pure.spi.SpiManager;
 import org.apache.ibatis.annotations.DeleteProvider;
 import org.apache.ibatis.annotations.InsertProvider;
@@ -27,7 +28,6 @@ import org.mybatis.dynamic.sql.select.render.SelectStatementProvider;
 import org.mybatis.dynamic.sql.update.UpdateDSL;
 import org.mybatis.dynamic.sql.update.UpdateModel;
 import org.mybatis.dynamic.sql.update.render.UpdateStatementProvider;
-import org.mybatis.dynamic.sql.util.SqlProviderAdapter;
 import org.mybatis.dynamic.sql.util.mybatis3.MyBatis3Utils;
 import org.mybatis.dynamic.sql.where.WhereApplier;
 
@@ -58,43 +58,105 @@ public interface BaseMapperPure<T> {
     }
 
     /** 框架内部原语，业务代码禁止直接调用 */
-    @InsertProvider(type = SqlProviderAdapter.class, method = "insert")
+    @InsertProvider(type = InternalSqlProviderAdapter.class, method = "insert")
     int __executeInsert(InsertStatementProvider<T> statement);
 
     /** 框架内部原语，业务代码禁止直接调用 */
-    @InsertProvider(type = SqlProviderAdapter.class, method = "insertMultiple")
+    @InsertProvider(type = InternalSqlProviderAdapter.class, method = "insertMultiple")
     int __executeInsertMultiple(MultiRowInsertStatementProvider<T> statement);
 
     /** 框架内部原语，业务代码禁止直接调用 */
-    @SelectProvider(type = SqlProviderAdapter.class, method = "select")
+    @SelectProvider(type = InternalSqlProviderAdapter.class, method = "select")
     List<T> __executeSelectMany(SelectStatementProvider statement);
 
     /** 框架内部原语，业务代码禁止直接调用 */
-    @SelectProvider(type = SqlProviderAdapter.class, method = "select")
+    @SelectProvider(type = InternalSqlProviderAdapter.class, method = "select")
     Optional<T> __executeSelectOne(SelectStatementProvider statement);
 
-    /** 框架内部原语，业务代码禁止直接调用 */
-    @UpdateProvider(type = SqlProviderAdapter.class, method = "update")
-    int __executeUpdate(UpdateStatementProvider statement);
+    /**
+     * 框架内部原语，业务代码禁止直接调用。
+     * 常规更新在 Provider 执行前强制校验最终 SQL 必须包含 WHERE，
+     * 防止绕过 {@link #update} 的调用方条件检查直接执行全表更新；
+     * 显式全表更新请使用 {@link #updateAll}（内部走独立的 __executeUpdateAll 原语）。
+     */
+    default int __executeUpdate(UpdateStatementProvider statement) {
+        if (!containsWhereClause(statement.getUpdateStatement())) {
+            throw new IllegalStateException("【安全阻断】常规 update 原语要求最终 SQL 必须包含 where 条件。若确需全表更新，请显式调用 updateAll 方法！");
+        }
+        return __executeUpdateInternal(statement);
+    }
 
-    /** 框架内部原语，业务代码禁止直接调用 */
-    @UpdateProvider(type = SqlProviderAdapter.class, method = "update")
+    /** 框架内部原语的真实执行入口，业务代码禁止直接调用 */
+    @UpdateProvider(type = InternalSqlProviderAdapter.class, method = "update")
+    int __executeUpdateInternal(UpdateStatementProvider statement);
+
+    /** 框架内部原语，业务代码禁止直接调用（显式全表更新专用，不做 WHERE 强制校验） */
+    @UpdateProvider(type = InternalSqlProviderAdapter.class, method = "update")
     int __executeUpdateAll(UpdateStatementProvider statement);
 
-    /** 框架内部原语，业务代码禁止直接调用 */
-    @DeleteProvider(type = SqlProviderAdapter.class, method = "delete")
-    int __executeDelete(DeleteStatementProvider statement);
+    /**
+     * 框架内部原语，业务代码禁止直接调用。
+     * 常规删除在 Provider 执行前强制校验最终 SQL 必须包含 WHERE，
+     * 防止绕过 {@link #delete} 的调用方条件检查直接执行全表删除；
+     * 显式全表删除请使用 {@link #deleteAll}（内部走独立的 __executeDeleteAll 原语）。
+     */
+    default int __executeDelete(DeleteStatementProvider statement) {
+        if (!containsWhereClause(statement.getDeleteStatement())) {
+            throw new IllegalStateException("【安全阻断】常规 delete 原语要求最终 SQL 必须包含 where 条件。若确需全表删除，请显式调用 deleteAll 方法！");
+        }
+        return __executeDeleteInternal(statement);
+    }
 
-    /** 框架内部原语，业务代码禁止直接调用 */
-    @DeleteProvider(type = SqlProviderAdapter.class, method = "delete")
+    /** 框架内部原语的真实执行入口，业务代码禁止直接调用 */
+    @DeleteProvider(type = InternalSqlProviderAdapter.class, method = "delete")
+    int __executeDeleteInternal(DeleteStatementProvider statement);
+
+    /** 框架内部原语，业务代码禁止直接调用（显式全表删除专用，不做 WHERE 强制校验） */
+    @DeleteProvider(type = InternalSqlProviderAdapter.class, method = "delete")
     int __executeDeleteAll(DeleteStatementProvider statement);
+
+    private int doExecuteInsert(InsertStatementProvider<T> statement) {
+        return InternalSqlProviderAdapter.executeInternal(() -> __executeInsert(statement));
+    }
+
+    private int doExecuteInsertMultiple(MultiRowInsertStatementProvider<T> statement) {
+        return InternalSqlProviderAdapter.executeInternal(() -> __executeInsertMultiple(statement));
+    }
+
+    private List<T> doExecuteSelectMany(SelectStatementProvider statement) {
+        return InternalSqlProviderAdapter.executeInternal(() -> __executeSelectMany(statement));
+    }
+
+    private Optional<T> doExecuteSelectOne(SelectStatementProvider statement) {
+        return InternalSqlProviderAdapter.executeInternal(() -> __executeSelectOne(statement));
+    }
+
+    private long doExecuteCount(SelectStatementProvider statement) {
+        return InternalSqlProviderAdapter.executeInternal(() -> __executeCount(statement));
+    }
+
+    private int doExecuteUpdate(UpdateStatementProvider statement) {
+        return InternalSqlProviderAdapter.executeInternal(() -> __executeUpdate(statement));
+    }
+
+    private int doExecuteUpdateAll(UpdateStatementProvider statement) {
+        return InternalSqlProviderAdapter.executeInternal(() -> __executeUpdateAll(statement));
+    }
+
+    private int doExecuteDelete(DeleteStatementProvider statement) {
+        return InternalSqlProviderAdapter.executeInternal(() -> __executeDelete(statement));
+    }
+
+    private int doExecuteDeleteAll(DeleteStatementProvider statement) {
+        return InternalSqlProviderAdapter.executeInternal(() -> __executeDeleteAll(statement));
+    }
 
     // ==========================================
     // 1. Metadata 辅助方法
     // ==========================================
 
     /** 框架内部原语，业务代码禁止直接调用 */
-    @SelectProvider(type = SqlProviderAdapter.class, method = "select")
+    @SelectProvider(type = InternalSqlProviderAdapter.class, method = "select")
     long __executeCount(SelectStatementProvider statement);
 
     /**
@@ -171,7 +233,7 @@ public interface BaseMapperPure<T> {
         if (whereApplier != null) {
             whereApplier.accept(whereBuilder);
         }
-        return __executeSelectMany(builder.build().render(RenderingStrategies.MYBATIS3));
+        return doExecuteSelectMany(builder.build().render(RenderingStrategies.MYBATIS3));
     }
 
     /**
@@ -198,7 +260,7 @@ public interface BaseMapperPure<T> {
 
         var queryDsl = sortColumn != null ? builder.orderBy(descending ? sortColumn.descending() : sortColumn) :
                 builder;
-        return __executeSelectMany(queryDsl.build().render(RenderingStrategies.MYBATIS3));
+        return doExecuteSelectMany(queryDsl.build().render(RenderingStrategies.MYBATIS3));
     }
 
     /**
@@ -227,7 +289,7 @@ public interface BaseMapperPure<T> {
 
         var queryDsl = sortColumn != null ? builder.orderBy(descending ? sortColumn.descending() : sortColumn) :
                 builder;
-        return __executeSelectMany(queryDsl.limit(limit).offset(offset).build().render(RenderingStrategies.MYBATIS3));
+        return doExecuteSelectMany(queryDsl.limit(limit).offset(offset).build().render(RenderingStrategies.MYBATIS3));
     }
 
     /** 页面分页：稳定排序、可选 COUNT、偏移量安全计算；严格一致性由调用方只读事务保证。 */
@@ -262,6 +324,11 @@ public interface BaseMapperPure<T> {
         Objects.requireNonNull(request, "批读请求不能为空");
         ColumnMetadata idMeta = metadata().idColumn()
                 .orElseThrow(() -> new IllegalArgumentException("游标批读要求实体存在数值主键"));
+        // 主键类型预校验必须在首次查询和业务回调之前完成，避免批处理执行一半才失败
+        Class<?> idType = idMeta.javaType();
+        if (idType != Long.class && idType != long.class && idType != Integer.class && idType != int.class) {
+            throw new MyBatisPureException("游标批读仅支持 Long/Integer 类型主键，当前类型: " + idType.getName());
+        }
         SqlColumn<Object> idColumn = (SqlColumn<Object>) idMeta.column();
         QuerySpec batchSpec = querySpec.clearOrder();
         if (afterId != null) {
@@ -319,7 +386,7 @@ public interface BaseMapperPure<T> {
         if (whereApplier != null) {
             whereApplier.accept(whereBuilder);
         }
-        return __executeSelectOne(builder.build().render(RenderingStrategies.MYBATIS3));
+        return doExecuteSelectOne(builder.build().render(RenderingStrategies.MYBATIS3));
     }
 
     /**
@@ -348,7 +415,7 @@ public interface BaseMapperPure<T> {
             whereBuilder.and(filters);
         }
         whereBuilder.and(idCol, SqlBuilder.isEqualTo(id));
-        return __executeSelectOne(whereBuilder.forUpdate().build().render(RenderingStrategies.MYBATIS3));
+        return doExecuteSelectOne(whereBuilder.forUpdate().build().render(RenderingStrategies.MYBATIS3));
     }
 
     // ==========================================
@@ -373,29 +440,35 @@ public interface BaseMapperPure<T> {
         if (whereApplier != null) {
             whereApplier.accept(whereBuilder);
         }
-        return __executeCount(builder.build().render(RenderingStrategies.MYBATIS3));
+        return doExecuteCount(builder.build().render(RenderingStrategies.MYBATIS3));
     }
 
     /**
      * 插入单条记录，自动触发审计填充
+     * 审计填充对实体的临时修改（如字段加密）会在写入完成后通过 afterWrite 配对恢复
      * @param entity 实体对象
      * @return 影响行数
      */
     default int insert(T entity) {
-        SpiManager.getAuditFillHandlers().forEach(h -> h.fillInsert(entity, metadata()));
-        return MyBatis3Utils.insert(this::__executeInsert, entity, table(), (InsertDSL<T> c) -> {
-            for (ColumnMetadata colMeta : metadata().columns()) {
-                try {
-                    Object value = colMeta.field().get(entity);
-                    if (value != null) {
-                        c.map((SqlColumn<Object>) colMeta.column()).toProperty(colMeta.field().getName());
+        List<AuditFillHandler> handlers = SpiManager.getAuditFillHandlers();
+        handlers.forEach(h -> h.fillInsert(entity, metadata()));
+        try {
+            return MyBatis3Utils.insert(this::doExecuteInsert, entity, table(), (InsertDSL<T> c) -> {
+                for (ColumnMetadata colMeta : metadata().columns()) {
+                    try {
+                        Object value = colMeta.field().get(entity);
+                        if (value != null) {
+                            c.map((SqlColumn<Object>) colMeta.column()).toProperty(colMeta.field().getName());
+                        }
+                    } catch (Exception e) {
+                        throw new MyBatisPureException("无法读取实体字段值: " + colMeta.property(), e);
                     }
-                } catch (Exception e) {
-                    throw new MyBatisPureException("无法读取实体字段值: " + colMeta.property(), e);
                 }
-            }
-            return c;
-        });
+                return c;
+            });
+        } finally {
+            handlers.forEach(h -> h.afterWrite(entity, metadata()));
+        }
     }
 
     /** 选择性批量插入：按非空列分组，保留数据库 DEFAULT，并限制单批大小。 */
@@ -410,41 +483,48 @@ public interface BaseMapperPure<T> {
         if (batchSize < 1 || batchSize > MAX_INSERT_BATCH_SIZE) {
             throw new IllegalArgumentException("批量插入大小必须在1到2000之间");
         }
-        Map<List<String>, List<T>> groups = new LinkedHashMap<>();
-        Map<List<String>, List<ColumnMetadata>> groupColumns = new HashMap<>();
-        for (T entity : entities) {
-            if (entity == null) {
-                throw new MyBatisPureException("批量插入不允许包含null实体");
-            }
-            T current = entity;
-            SpiManager.getAuditFillHandlers().forEach(h -> h.fillInsert(current, metadata()));
-            List<ColumnMetadata> nonNullColumns = new ArrayList<>();
-            for (ColumnMetadata colMeta : metadata().columns()) {
-                try {
-                    if (colMeta.field().get(current) != null) {
-                        nonNullColumns.add(colMeta);
+        List<AuditFillHandler> handlers = SpiManager.getAuditFillHandlers();
+        List<T> filledEntities = new ArrayList<>();
+        try {
+            Map<List<String>, List<T>> groups = new LinkedHashMap<>();
+            Map<List<String>, List<ColumnMetadata>> groupColumns = new HashMap<>();
+            for (T entity : entities) {
+                if (entity == null) {
+                    throw new MyBatisPureException("批量插入不允许包含null实体");
+                }
+                T current = entity;
+                handlers.forEach(h -> h.fillInsert(current, metadata()));
+                filledEntities.add(current);
+                List<ColumnMetadata> nonNullColumns = new ArrayList<>();
+                for (ColumnMetadata colMeta : metadata().columns()) {
+                    try {
+                        if (colMeta.field().get(current) != null) {
+                            nonNullColumns.add(colMeta);
+                        }
+                    } catch (IllegalAccessException e) {
+                        throw new MyBatisPureException("无法读取实体字段值: " + colMeta.property(), e);
                     }
-                } catch (IllegalAccessException e) {
-                    throw new MyBatisPureException("无法读取实体字段值: " + colMeta.property(), e);
+                }
+                if (nonNullColumns.isEmpty()) {
+                    throw new MyBatisPureException("批量插入实体至少需要一个非空字段");
+                }
+                List<String> key = nonNullColumns.stream().map(ColumnMetadata::property).toList();
+                groups.computeIfAbsent(key, ignored -> new ArrayList<>()).add(current);
+                groupColumns.putIfAbsent(key, nonNullColumns);
+            }
+            int affected = 0;
+            for (Map.Entry<List<String>, List<T>> group : groups.entrySet()) {
+                List<T> values = group.getValue();
+                List<ColumnMetadata> columns = groupColumns.get(group.getKey());
+                for (int start = 0; start < values.size(); start += batchSize) {
+                    int end = Math.min(values.size(), start + batchSize);
+                    affected += insertBatchColumns(new ArrayList<>(values.subList(start, end)), columns);
                 }
             }
-            if (nonNullColumns.isEmpty()) {
-                throw new MyBatisPureException("批量插入实体至少需要一个非空字段");
-            }
-            List<String> key = nonNullColumns.stream().map(ColumnMetadata::property).toList();
-            groups.computeIfAbsent(key, ignored -> new ArrayList<>()).add(current);
-            groupColumns.putIfAbsent(key, nonNullColumns);
+            return affected;
+        } finally {
+            filledEntities.forEach(entity -> handlers.forEach(h -> h.afterWrite(entity, metadata())));
         }
-        int affected = 0;
-        for (Map.Entry<List<String>, List<T>> group : groups.entrySet()) {
-            List<T> values = group.getValue();
-            List<ColumnMetadata> columns = groupColumns.get(group.getKey());
-            for (int start = 0; start < values.size(); start += batchSize) {
-                int end = Math.min(values.size(), start + batchSize);
-                affected += insertBatchColumns(new ArrayList<>(values.subList(start, end)), columns);
-            }
-        }
-        return affected;
     }
 
     // ==========================================
@@ -453,22 +533,38 @@ public interface BaseMapperPure<T> {
 
     /**
      * 批量插入多条记录，自动触发审计填充
+     * 单条 SQL 最多映射 {@link #MAX_INSERT_BATCH_SIZE} 条记录，超出时自动分批执行；
+     * 分批之间不在框架内部开启事务，需要原子性时由调用方事务保证；
+     * 审计填充对实体的临时修改会在写入完成后通过 afterWrite 配对恢复
      * @param entities 实体对象集合
      * @return 影响行数
      */
     default int insertBatch(Collection<? extends T> entities) {
         if (entities == null || entities.isEmpty()) return 0;
-        entities.forEach(entity -> {
-            SpiManager.getAuditFillHandlers().forEach(h -> h.fillInsert(entity, metadata()));
-        });
-        @SuppressWarnings("unchecked") Collection<T> castedEntities = (Collection<T>) entities;
-        return MyBatis3Utils.insertMultiple(this::__executeInsertMultiple, castedEntities, table(),
-                (MultiRowInsertDSL<T> c) -> {
-            for (ColumnMetadata colMeta : metadata().columns()) {
-                c.map((SqlColumn<Object>) colMeta.column()).toProperty(colMeta.field().getName());
+        List<AuditFillHandler> handlers = SpiManager.getAuditFillHandlers();
+        List<T> allEntities = new ArrayList<>(entities);
+        List<T> filledEntities = new ArrayList<>();
+        try {
+            for (T entity : allEntities) {
+                handlers.forEach(h -> h.fillInsert(entity, metadata()));
+                filledEntities.add(entity);
             }
-            return c;
-        });
+            int batchLimit = (int) MAX_INSERT_BATCH_SIZE;
+            int affected = 0;
+            for (int start = 0; start < allEntities.size(); start += batchLimit) {
+                List<T> chunk = allEntities.subList(start, Math.min(allEntities.size(), start + batchLimit));
+                affected += MyBatis3Utils.insertMultiple(this::doExecuteInsertMultiple, chunk, table(),
+                        (MultiRowInsertDSL<T> c) -> {
+                            for (ColumnMetadata colMeta : metadata().columns()) {
+                                c.map((SqlColumn<Object>) colMeta.column()).toProperty(colMeta.field().getName());
+                            }
+                            return c;
+                        });
+            }
+            return affected;
+        } finally {
+            filledEntities.forEach(entity -> handlers.forEach(h -> h.afterWrite(entity, metadata())));
+        }
     }
 
     /**
@@ -479,46 +575,51 @@ public interface BaseMapperPure<T> {
     @SuppressWarnings("unchecked")
     default int updateById(T entity) {
         rejectVersionBypass("updateById");
-        SpiManager.getAuditFillHandlers().forEach(h -> h.fillUpdate(entity, metadata()));
-        SqlColumn<Object> idCol = (SqlColumn<Object>) metadata().idColumn()
-                .orElseThrow(() -> new IllegalArgumentException("No @TableId found for " + metadata().entityType()
-                        .getName())).column();
-
-        Object idValue = null;
+        List<AuditFillHandler> handlers = SpiManager.getAuditFillHandlers();
+        handlers.forEach(h -> h.fillUpdate(entity, metadata()));
         try {
-            idValue = metadata().idColumn().get().field().get(entity);
-        } catch (IllegalAccessException e) {
-            throw new MyBatisPureException("无法读取实体主键值", e);
-        }
+            SqlColumn<Object> idCol = (SqlColumn<Object>) metadata().idColumn()
+                    .orElseThrow(() -> new IllegalArgumentException("No @TableId found for " + metadata().entityType()
+                            .getName())).column();
 
-        if (idValue == null) {
-            throw new IllegalArgumentException("ID value cannot be null for updateById");
-        }
-
-        var builder = SqlBuilder.update(table());
-
-        // 自动构建 SET (Selective Update)
-        for (ColumnMetadata colMeta : metadata().columns()) {
-            if (colMeta.isId()) continue;
+            Object idValue = null;
             try {
-                Object val = colMeta.field().get(entity);
-                if (val != null) {
-                    builder.set((SqlColumn<Object>) colMeta.column()).equalTo(val);
-                }
+                idValue = metadata().idColumn().get().field().get(entity);
             } catch (IllegalAccessException e) {
-                throw new MyBatisPureException("无法读取实体字段值: " + colMeta.property(), e);
+                throw new MyBatisPureException("无法读取实体主键值", e);
             }
+
+            if (idValue == null) {
+                throw new IllegalArgumentException("ID value cannot be null for updateById");
+            }
+
+            var builder = SqlBuilder.update(table());
+
+            // 自动构建 SET (Selective Update)
+            for (ColumnMetadata colMeta : metadata().columns()) {
+                if (colMeta.isId()) continue;
+                try {
+                    Object val = colMeta.field().get(entity);
+                    if (val != null) {
+                        builder.set((SqlColumn<Object>) colMeta.column()).equalTo(val);
+                    }
+                } catch (IllegalAccessException e) {
+                    throw new MyBatisPureException("无法读取实体字段值: " + colMeta.property(), e);
+                }
+            }
+
+            var whereBuilder = builder.where(idCol, SqlBuilder.isEqualTo(idValue));
+
+            List<AndOrCriteriaGroup> filters = getGlobalFilters();
+            if (filters != null && !filters.isEmpty()) {
+                whereBuilder.and(filters);
+            }
+
+            UpdateStatementProvider provider = builder.build().render(RenderingStrategies.MYBATIS3);
+            return doExecuteUpdate(provider);
+        } finally {
+            handlers.forEach(h -> h.afterWrite(entity, metadata()));
         }
-
-        var whereBuilder = builder.where(idCol, SqlBuilder.isEqualTo(idValue));
-
-        List<AndOrCriteriaGroup> filters = getGlobalFilters();
-        if (filters != null && !filters.isEmpty()) {
-            whereBuilder.and(filters);
-        }
-
-        UpdateStatementProvider provider = builder.build().render(RenderingStrategies.MYBATIS3);
-        return __executeUpdate(provider);
     }
 
     /** 选择性乐观锁更新：WHERE 同时限定主键和旧版本，成功时写入下一版本。 */
@@ -533,7 +634,16 @@ public interface BaseMapperPure<T> {
 
     private int updateByIdWithVersion(T entity, boolean selective) {
         Objects.requireNonNull(entity, "更新实体不能为空");
-        SpiManager.getAuditFillHandlers().forEach(h -> h.fillUpdate(entity, metadata()));
+        List<AuditFillHandler> handlers = SpiManager.getAuditFillHandlers();
+        handlers.forEach(h -> h.fillUpdate(entity, metadata()));
+        try {
+            return doUpdateByIdWithVersion(entity, selective);
+        } finally {
+            handlers.forEach(h -> h.afterWrite(entity, metadata()));
+        }
+    }
+
+    private int doUpdateByIdWithVersion(T entity, boolean selective) {
         ColumnMetadata idMeta = metadata().idColumn()
                 .orElseThrow(() -> new IllegalArgumentException("乐观锁更新要求存在@TableId"));
         ColumnMetadata versionMeta = metadata().versionColumn()
@@ -571,7 +681,7 @@ public interface BaseMapperPure<T> {
             if (!filters.isEmpty()) {
                 whereBuilder.and(filters);
             }
-            return __executeUpdate(builder.build().render(RenderingStrategies.MYBATIS3));
+            return doExecuteUpdate(builder.build().render(RenderingStrategies.MYBATIS3));
         } catch (IllegalAccessException e) {
             throw new MyBatisPureException("无法读取乐观锁更新字段", e);
         }
@@ -585,44 +695,49 @@ public interface BaseMapperPure<T> {
     @SuppressWarnings("unchecked")
     default int updateByIdAll(T entity) {
         rejectVersionBypass("updateByIdAll");
-        SpiManager.getAuditFillHandlers().forEach(h -> h.fillUpdate(entity, metadata()));
-        SqlColumn<Object> idCol = (SqlColumn<Object>) metadata().idColumn()
-                .orElseThrow(() -> new IllegalArgumentException("No @TableId found for " + metadata().entityType()
-                        .getName())).column();
-
-        Object idValue = null;
+        List<AuditFillHandler> handlers = SpiManager.getAuditFillHandlers();
+        handlers.forEach(h -> h.fillUpdate(entity, metadata()));
         try {
-            idValue = metadata().idColumn().get().field().get(entity);
-        } catch (IllegalAccessException e) {
-            throw new MyBatisPureException("无法读取实体主键值", e);
-        }
+            SqlColumn<Object> idCol = (SqlColumn<Object>) metadata().idColumn()
+                    .orElseThrow(() -> new IllegalArgumentException("No @TableId found for " + metadata().entityType()
+                            .getName())).column();
 
-        if (idValue == null) {
-            throw new IllegalArgumentException("ID value cannot be null for updateByIdAll");
-        }
-
-        var builder = SqlBuilder.update(table());
-
-        // 全字段更新 (含 null 字段, null 值生成 = null 置空)
-        for (ColumnMetadata colMeta : metadata().columns()) {
-            if (colMeta.isId()) continue;
+            Object idValue = null;
             try {
-                Object val = colMeta.field().get(entity);
-                builder.set((SqlColumn<Object>) colMeta.column()).equalToOrNull(val);
+                idValue = metadata().idColumn().get().field().get(entity);
             } catch (IllegalAccessException e) {
-                throw new MyBatisPureException("无法读取实体字段值: " + colMeta.property(), e);
+                throw new MyBatisPureException("无法读取实体主键值", e);
             }
+
+            if (idValue == null) {
+                throw new IllegalArgumentException("ID value cannot be null for updateByIdAll");
+            }
+
+            var builder = SqlBuilder.update(table());
+
+            // 全字段更新 (含 null 字段, null 值生成 = null 置空)
+            for (ColumnMetadata colMeta : metadata().columns()) {
+                if (colMeta.isId()) continue;
+                try {
+                    Object val = colMeta.field().get(entity);
+                    builder.set((SqlColumn<Object>) colMeta.column()).equalToOrNull(val);
+                } catch (IllegalAccessException e) {
+                    throw new MyBatisPureException("无法读取实体字段值: " + colMeta.property(), e);
+                }
+            }
+
+            var whereBuilder = builder.where(idCol, SqlBuilder.isEqualTo(idValue));
+
+            List<AndOrCriteriaGroup> filters = getGlobalFilters();
+            if (filters != null && !filters.isEmpty()) {
+                whereBuilder.and(filters);
+            }
+
+            UpdateStatementProvider provider = builder.build().render(RenderingStrategies.MYBATIS3);
+            return doExecuteUpdate(provider);
+        } finally {
+            handlers.forEach(h -> h.afterWrite(entity, metadata()));
         }
-
-        var whereBuilder = builder.where(idCol, SqlBuilder.isEqualTo(idValue));
-
-        List<AndOrCriteriaGroup> filters = getGlobalFilters();
-        if (filters != null && !filters.isEmpty()) {
-            whereBuilder.and(filters);
-        }
-
-        UpdateStatementProvider provider = builder.build().render(RenderingStrategies.MYBATIS3);
-        return __executeUpdate(provider);
     }
 
     /**
@@ -646,7 +761,7 @@ public interface BaseMapperPure<T> {
         }
 
         UpdateStatementProvider provider = builder.build().render(RenderingStrategies.MYBATIS3);
-        return __executeUpdate(provider);
+        return doExecuteUpdate(provider);
     }
 
     // ==========================================
@@ -666,7 +781,7 @@ public interface BaseMapperPure<T> {
         if (filters != null && !filters.isEmpty()) {
             builder.where().and(filters);
         }
-        return __executeUpdateAll(builder.build().render(RenderingStrategies.MYBATIS3));
+        return doExecuteUpdateAll(builder.build().render(RenderingStrategies.MYBATIS3));
     }
 
     /**
@@ -690,7 +805,7 @@ public interface BaseMapperPure<T> {
             if (filters != null && !filters.isEmpty()) {
                 whereBuilder.and(filters);
             }
-            return __executeUpdate(builder.build().render(RenderingStrategies.MYBATIS3));
+            return doExecuteUpdate(builder.build().render(RenderingStrategies.MYBATIS3));
         } else {
             var builder = SqlBuilder.deleteFrom(table());
             var whereBuilder = builder.where(idCol, SqlBuilder.isEqualTo(id));
@@ -698,7 +813,7 @@ public interface BaseMapperPure<T> {
             if (filters != null && !filters.isEmpty()) {
                 whereBuilder.and(filters);
             }
-            return __executeDelete(builder.build().render(RenderingStrategies.MYBATIS3));
+            return doExecuteDelete(builder.build().render(RenderingStrategies.MYBATIS3));
         }
     }
 
@@ -729,7 +844,7 @@ public interface BaseMapperPure<T> {
             if (!containsWhereClause(provider.getUpdateStatement())) {
                 throw new IllegalStateException("【安全阻断】常规 delete 操作必须包含 where 条件。若确需全表清空，请显式调用 deleteAll 方法！");
             }
-            return __executeUpdate(provider);
+            return doExecuteUpdate(provider);
         } else {
             var builder = SqlBuilder.deleteFrom(table());
             builder.configureStatement(c -> c.setNonRenderingWhereClauseAllowed(true));
@@ -745,7 +860,7 @@ public interface BaseMapperPure<T> {
             if (!containsWhereClause(provider.getDeleteStatement())) {
                 throw new IllegalStateException("【安全阻断】常规 delete 操作必须包含 where 条件。若确需全表清空，请显式调用 deleteAll 方法！");
             }
-            return __executeDelete(provider);
+            return doExecuteDelete(provider);
         }
     }
 
@@ -764,7 +879,7 @@ public interface BaseMapperPure<T> {
         if (!criteria.isEmpty()) {
             whereBuilder.and(criteria);
         }
-        return __executeCount(builder.build().render(RenderingStrategies.MYBATIS3));
+        return doExecuteCount(builder.build().render(RenderingStrategies.MYBATIS3));
     }
 
     private List<T> select(QuerySpec querySpec, long offset, long limit) {
@@ -776,11 +891,11 @@ public interface BaseMapperPure<T> {
             whereBuilder.and(criteria);
         }
         var queryDsl = querySpec.hasOrder() ? builder.orderBy(querySpec.orderBy()) : builder;
-        return __executeSelectMany(queryDsl.limit(limit).offset(offset).build().render(RenderingStrategies.MYBATIS3));
+        return doExecuteSelectMany(queryDsl.limit(limit).offset(offset).build().render(RenderingStrategies.MYBATIS3));
     }
 
     private int insertBatchColumns(Collection<T> entities, List<ColumnMetadata> columns) {
-        return MyBatis3Utils.insertMultiple(this::__executeInsertMultiple, entities, table(),
+        return MyBatis3Utils.insertMultiple(this::doExecuteInsertMultiple, entities, table(),
                 (MultiRowInsertDSL<T> c) -> {
                     for (ColumnMetadata colMeta : columns) {
                         c.map((SqlColumn<Object>) colMeta.column()).toProperty(colMeta.field().getName());
@@ -816,7 +931,7 @@ public interface BaseMapperPure<T> {
             if (filters != null && !filters.isEmpty()) {
                 whereBuilder.and(filters);
             }
-            return __executeUpdateAll(builder.build().render(RenderingStrategies.MYBATIS3));
+            return doExecuteUpdateAll(builder.build().render(RenderingStrategies.MYBATIS3));
         } else {
             var builder = SqlBuilder.deleteFrom(table());
             builder.configureStatement(c -> c.setNonRenderingWhereClauseAllowed(true));
@@ -827,7 +942,7 @@ public interface BaseMapperPure<T> {
             if (filters != null && !filters.isEmpty()) {
                 whereBuilder.and(filters);
             }
-            return __executeDeleteAll(builder.build().render(RenderingStrategies.MYBATIS3));
+            return doExecuteDeleteAll(builder.build().render(RenderingStrategies.MYBATIS3));
         }
     }
 

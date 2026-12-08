@@ -12,6 +12,7 @@ import org.mybatis.dynamic.sql.insert.render.InsertStatementProvider;
 import org.mybatis.dynamic.sql.insert.render.MultiRowInsertStatementProvider;
 
 import java.sql.PreparedStatement;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -32,17 +33,24 @@ public class MybatisEncryptInterceptor implements Interceptor {
 
     @Override
     public Object intercept(Invocation invocation) throws Throwable {
+        List<Runnable> restorers = List.of();
         if (invocation.getTarget() instanceof ParameterHandler parameterHandler) {
             Object parameterObject = parameterHandler.getParameterObject();
             if (parameterObject instanceof InsertStatementProvider<?> provider) {
-                fieldEncryptor.encrypt(provider.getRow());
+                restorers = fieldEncryptor.encrypt(provider.getRow());
             } else if (parameterObject instanceof MultiRowInsertStatementProvider<?> provider) {
-                fieldEncryptor.encrypt(provider.getRecords());
+                restorers = fieldEncryptor.encrypt(provider.getRecords());
             } else if (Objects.nonNull(parameterObject) && !(parameterObject instanceof String)) {
-                fieldEncryptor.encrypt(parameterObject);
+                restorers = fieldEncryptor.encrypt(parameterObject);
             }
         }
-        return invocation.proceed();
+        try {
+            // 参数绑定在 proceed 内完成，绑定期间实体保持密文
+            return invocation.proceed();
+        } finally {
+            // 绑定完成后恢复实体明文，避免调用方持有的实体残留密文
+            MybatisFieldEncryptor.restore(restorers);
+        }
     }
 
 }

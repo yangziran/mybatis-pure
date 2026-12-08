@@ -5,6 +5,7 @@ import cn.kunter.common.tools.security.constant.SecurityConstants;
 import cn.kunter.common.tools.security.core.EncryptorManager;
 import cn.kunter.common.tools.security.enums.AlgorithmType;
 import cn.kunter.common.tools.security.enums.EncodeType;
+import cn.kunter.common.tools.security.exception.SecurityException;
 import cn.kunter.common.tools.security.mybatis.properties.EncryptorProperties;
 import cn.kunter.common.tools.security.util.EncryptUtils;
 import lombok.Data;
@@ -22,8 +23,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * {@link MybatisDecryptInterceptor} 单元测试
@@ -159,6 +159,20 @@ class MybatisDecryptInterceptorTests {
         assertEquals("13800000000", subUser.getPhone());
         assertEquals("北京市海淀区", subUser.getAddress());
         assertEquals("test@example.com", subUser.getEmail());
+    }
+
+    /**
+     * 解密失败快速失败：损坏密文必须抛出 SecurityException，禁止静默返回密文或半解密对象
+     */
+    @Test
+    void shouldFailFastWhenDecryptFails() {
+        User user = new User();
+        user.setName("张三");
+        user.setPhone(SecurityConstants.ENCRYPT_HEADER + "corrupted-ciphertext!!");
+
+        SecurityException ex = assertThrows(SecurityException.class,
+                () -> decryptInterceptor.intercept(buildResultSetInvocation(user)));
+        assertTrue(ex.getMessage().contains("field: phone"), "异常信息必须定位到失败字段: " + ex.getMessage());
     }
 
     /**

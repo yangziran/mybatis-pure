@@ -21,6 +21,7 @@ import org.mybatis.dynamic.sql.render.RenderingStrategies;
 import java.lang.reflect.Method;
 import java.sql.PreparedStatement;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -58,9 +59,12 @@ class PureEncryptionAdapterTests {
                 .build()
                 .render(RenderingStrategies.MYBATIS3);
 
-        invokeIntercept(provider);
+        AtomicReference<String> boundPhone = new AtomicReference<>();
+        invokeIntercept(provider, () -> boundPhone.set(user.getPhone()));
 
-        assertEncrypted(user);
+        // 参数绑定期间为密文，绑定完成后实体恢复明文
+        assertTrue(boundPhone.get().startsWith(SecurityConstants.ENCRYPT_HEADER));
+        assertEquals("13800000000", user.getPhone());
         assertEquals(1, encryptorManager.plaintextEncryptionCalls);
     }
 
@@ -74,10 +78,17 @@ class PureEncryptionAdapterTests {
                 .build()
                 .render(RenderingStrategies.MYBATIS3);
 
-        invokeIntercept(provider);
+        AtomicReference<String> boundFirst = new AtomicReference<>();
+        AtomicReference<String> boundSecond = new AtomicReference<>();
+        invokeIntercept(provider, () -> {
+            boundFirst.set(first.getPhone());
+            boundSecond.set(second.getPhone());
+        });
 
-        assertEncrypted(first);
-        assertEncrypted(second);
+        assertTrue(boundFirst.get().startsWith(SecurityConstants.ENCRYPT_HEADER));
+        assertTrue(boundSecond.get().startsWith(SecurityConstants.ENCRYPT_HEADER));
+        assertEquals("13800000001", first.getPhone());
+        assertEquals("13800000002", second.getPhone());
         assertEquals(2, encryptorManager.plaintextEncryptionCalls);
     }
 
@@ -89,9 +100,16 @@ class PureEncryptionAdapterTests {
         auditFillHandler.fillInsert(inserted, null);
         auditFillHandler.fillUpdate(updated, null);
 
+        // 填充阶段实体临时处于密文状态（供 SQL 构建/绑定使用）
         assertEncrypted(inserted);
         assertEncrypted(updated);
         assertEquals(2, encryptorManager.plaintextEncryptionCalls);
+
+        // 写入完成后的配对回调恢复实体明文
+        auditFillHandler.afterWrite(inserted, null);
+        auditFillHandler.afterWrite(updated, null);
+        assertEquals("13800000000", inserted.getPhone());
+        assertEquals("13800000001", updated.getPhone());
     }
 
     @Test
@@ -105,11 +123,16 @@ class PureEncryptionAdapterTests {
                 .build()
                 .render(RenderingStrategies.MYBATIS3);
 
-        invokeIntercept(provider);
+        invokeIntercept(provider, null);
         auditFillHandler.fillUpdate(user, null);
 
+        // 审计钩子加密后，参数拦截器与二次填充均不会重复加密
         assertEquals(ciphertext, user.getPhone());
         assertEquals(1, encryptorManager.plaintextEncryptionCalls);
+
+        // afterWrite 配对恢复明文
+        auditFillHandler.afterWrite(user, null);
+        assertEquals("13800000000", user.getPhone());
     }
 
     private void assertEncrypted(User user) {
@@ -117,7 +140,7 @@ class PureEncryptionAdapterTests {
         assertTrue(user.getPhone().length() > SecurityConstants.ENCRYPT_HEADER.length());
     }
 
-    private void invokeIntercept(Object parameterObject) throws Throwable {
+    private void invokeIntercept(Object parameterObject, Runnable bindingProbe) throws Throwable {
         ParameterHandler handler = new ParameterHandler() {
             @Override
             public Object getParameterObject() {
@@ -126,7 +149,10 @@ class PureEncryptionAdapterTests {
 
             @Override
             public void setParameters(PreparedStatement ps) {
-                // 仅验证参数解包，不执行真实绑定
+                // 仅验证参数解包，不执行真实绑定；探针用于观测绑定时刻的字段值
+                if (bindingProbe != null) {
+                    bindingProbe.run();
+                }
             }
         };
         Method method = ParameterHandler.class.getMethod("setParameters", PreparedStatement.class);

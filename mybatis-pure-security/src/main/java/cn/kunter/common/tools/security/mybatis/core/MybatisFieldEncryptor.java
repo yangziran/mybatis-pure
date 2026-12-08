@@ -11,10 +11,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 
 import java.lang.reflect.Field;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
+import java.util.*;
 
 /**
  * MyBatis 实体字段共享加密组件，供参数拦截器与 Pure 审计钩子复用。
@@ -31,21 +28,54 @@ public class MybatisFieldEncryptor {
     }
 
     /**
-     * 递归处理原 MyBatis 支持的 POJO、Map 和 List 参数。
-     * @param sourceObject 待加密对象
+     * 执行字段恢复动作（与加密顺序相反），单个字段恢复失败仅记录日志并继续，
+     * 避免 finally 中的恢复异常掩盖原始业务异常
+     * @param restorers 加密时返回的恢复动作列表
      */
-    public void encrypt(Object sourceObject) {
+    public static void restore(List<Runnable> restorers) {
+        if (restorers == null || restorers.isEmpty()) {
+            return;
+        }
+        for (int i = restorers.size() - 1; i >= 0; i--) {
+            try {
+                restorers.get(i).run();
+            } catch (RuntimeException e) {
+                log.error("[安全模块] 恢复实体加密字段原值失败", e);
+            }
+        }
+    }
+
+    /**
+     * 递归处理原 MyBatis 支持的 POJO、Map 和 List 参数。
+     * 加密会临时改写实体字段，返回值中的恢复动作必须在 SQL 参数绑定完成后执行，
+     * 保证调用方持有的实体恢复为明文；加密中途失败时自动回滚本次已修改的字段。
+     * @param sourceObject 待加密对象
+     * @return 字段恢复动作列表（按加密顺序），无字段被修改时为空列表
+     */
+    public List<Runnable> encrypt(Object sourceObject) {
+        List<Runnable> restorers = new ArrayList<>();
+        try {
+            encryptInternal(sourceObject, restorers);
+        } catch (RuntimeException e) {
+            // 失败回滚：恢复本次已加密的字段，避免实体残留半加密状态
+            restore(restorers);
+            throw e;
+        }
+        return restorers;
+    }
+
+    private void encryptInternal(Object sourceObject, List<Runnable> restorers) {
         if (Objects.isNull(sourceObject)) {
             return;
         }
 
         if (sourceObject instanceof Map<?, ?> map) {
-            map.values().forEach(this::encrypt);
+            map.values().forEach(value -> encryptInternal(value, restorers));
             return;
         }
 
         if (sourceObject instanceof List<?> list) {
-            list.forEach(this::encrypt);
+            list.forEach(value -> encryptInternal(value, restorers));
             return;
         }
 
@@ -58,7 +88,19 @@ public class MybatisFieldEncryptor {
             try {
                 Object val = field.get(sourceObject);
                 if (Objects.nonNull(val)) {
-                    field.set(sourceObject, this.encryptField(String.valueOf(val), field));
+                    String originalValue = String.valueOf(val);
+                    String encryptedValue = this.encryptField(originalValue, field);
+                    // ENC_ 幂等：值未变化（已加密或空白）时不记录恢复动作
+                    if (!encryptedValue.equals(originalValue)) {
+                        field.set(sourceObject, encryptedValue);
+                        restorers.add(() -> {
+                            try {
+                                field.set(sourceObject, originalValue);
+                            } catch (IllegalAccessException e) {
+                                throw new SecurityException("恢复实体加密字段原值失败: " + field.getName(), e);
+                            }
+                        });
+                    }
                 }
             } catch (Exception e) {
                 log.error("[安全模块] MyBatis字段加密失败, className: {}, fieldName: {}",
