@@ -21,4 +21,14 @@ public interface AuditFillHandler {
      */
     void fillUpdate(Object entity, EntityMetadata metadata);
 
+    /**
+     * 写入执行后的配对回调：与 fillInsert/fillUpdate 一一对应，无论 SQL 执行成功或失败都会触发。
+     * 用于恢复填充阶段对实体的临时修改（例如字段加密后的明文还原），
+     * 保证写入完成后调用方持有的实体不残留中间状态。
+     * @param entity 实体对象
+     * @param metadata 实体元数据
+     */
+    default void afterWrite(Object entity, EntityMetadata metadata) {
+    }
+
 }

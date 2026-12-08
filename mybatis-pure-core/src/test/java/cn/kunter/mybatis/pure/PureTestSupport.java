@@ -43,6 +43,7 @@ public abstract class PureTestSupport {
         configuration.setMapUnderscoreToCamelCase(true);
         configuration.addMapper(PureEntityMapper.class);
         configuration.addMapper(PureNoVersionEntityMapper.class);
+        configuration.addMapper(StringIdEntityMapper.class);
         SqlSessionFactory factory = new SqlSessionFactoryBuilder().build(configuration);
         sqlSession = factory.openSession(false);
         mapper = sqlSession.getMapper(PureEntityMapper.class);
@@ -58,6 +59,12 @@ public abstract class PureTestSupport {
                       version int not null default 0,
                       note varchar(64) default 'DB_DEFAULT',
                       created_at timestamp default current_timestamp
+                    )
+                    """);
+            statement.execute("""
+                    create table pure_string_id_entity (
+                      id varchar(64) primary key,
+                      name varchar(64)
                     )
                     """);
         }
@@ -100,39 +107,58 @@ public abstract class PureTestSupport {
         }
     }
 
-    @Table("pure_entity")
-    public static class PureEntity {
-        @TableId public Long id;
-        public String tenant;
-        public String name;
-        public BigDecimal amount;
-        public Integer status;
-        @LogicDelete public Integer deleted;
-        @Version public Integer version;
-        public String note;
-        public Date createdAt;
-    }
-
     public interface PureEntityMapper extends BaseMapperPure<PureEntity> {
-    }
-
-    @Table("pure_entity")
-    public static class PureNoVersionEntity {
-        @TableId public Long id;
-        public String name;
-        public Integer status;
     }
 
     public interface PureNoVersionEntityMapper extends BaseMapperPure<PureNoVersionEntity> {
     }
 
+    public interface StringIdEntityMapper extends BaseMapperPure<StringIdEntity> {
+    }
+
+    @Table("pure_entity")
+    public static class PureEntity {
+
+        @TableId
+        public Long id;
+        public String tenant;
+        public String name;
+        public BigDecimal amount;
+        public Integer status;
+        @LogicDelete
+        public Integer deleted;
+        @Version
+        public Integer version;
+        public String note;
+        public Date createdAt;
+    }
+
+    @Table("pure_entity")
+    public static class PureNoVersionEntity {
+
+        @TableId
+        public Long id;
+        public String name;
+        public Integer status;
+    }
+
+    @Table("pure_string_id_entity")
+    public static class StringIdEntity {
+
+        @TableId
+        public String id;
+        public String name;
+    }
+
     public static class PureDto {
+
         public Long id;
         public String name;
     }
 
     /** 测试 DTO SPI，避免引入任何具体对象映射框架。 */
     public static class PureDtoMapperHandler implements DtoMapperHandler {
+
         @Override
         public <T, D> D convert(T source, Class<D> targetClass) {
             if (!(source instanceof PureEntity entity) || targetClass != PureDto.class) {

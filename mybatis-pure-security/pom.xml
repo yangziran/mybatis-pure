@@ -14,7 +14,6 @@
 
     <properties>
         <spring-boot.version>4.1.1</spring-boot.version>
-        <lombok.version>1.18.38</lombok.version>
         <log4j2.version>2.24.3</log4j2.version>
         <junit.version>5.12.2</junit.version>
     </properties>

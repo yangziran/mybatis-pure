@@ -72,6 +72,28 @@ Packages。
 
 > ⚠️ **注意**：使用 GitHub Packages 需要在本地的 `~/.m2/settings.xml` 中配置包含 `read:packages` 权限的 GitHub PAT。
 
+> **⚠️ 排障（`RFC9457Payload` 报错）**：阿里云制品库对**不存在的文件**一律返回 RFC 9457 错误响应（而非标准 404），新版 Maven
+> Resolver 会将其视为硬错误直接中断构建。本项目有两类发作场景：
+>
+> 1. **构建/依赖解析阶段**（`Could not transfer artifact cn.kunter.common:{common-json|common-security}:pom ... RFC9457Payload`）：
+>    本框架依赖 common-tools 的 `0.0.1-SNAPSHOT`，说明对应构件**尚未发布到阿里云私服**。正确解法是先到 common-tools 仓库按依赖顺序
+>    发布底层模块（common-utils → common-json → common-security），而不是加参数绕过——绕过只会让报错变成标准 404，构建依旧失败。
+>
+> 2. **发布阶段**（`Could not transfer metadata .../maven-metadata.xml ... RFC9457Payload`）：`maven-metadata.xml` 由客户端在
+>    deploy 时生成上传，新构件远端没有 metadata 时**首次发布**会命中。首发时追加参数
+>    `-Daether.transport.http.sendRfc9457Accept=false` 绕过（对已发布过的模块无副作用，首发成功后无需再携带）：
+>
+>    ```powershell
+>    # 新模块首发失败后续跑（-rf 从失败模块继续）
+>    mvn deploy -DskipTests -rf :mybatis-pure-core "-Daether.transport.http.sendRfc9457Accept=false"
+>
+>    # 或整仓首发
+>    mvn clean deploy -DskipTests "-Daether.transport.http.sendRfc9457Accept=false"
+>    ```
+>
+>    **注意**：PowerShell 会把含 `.` 的 `-D` 参数拆开（报 `Unknown lifecycle phase ".transport..."`），整个参数必须加引号；
+>    CMD / Bash 下不加也能解析，建议统一带引号。
+
 ### 2. 引入依赖与构建配置
 
 首先，引入运行时增强基座：
@@ -137,12 +159,14 @@ public class User {
 }
 ```
 
-> 💡 *编译代码后，APT 会自动为您在业务类的同级目录下的 `support` 子包（如 `com.example.entity.support`）中生成
-`UserDynamicSqlSupport` 类，内含强类型的 `SqlColumn` 常量。*
+> 💡 *编译代码后，APT 会自动生成 `UserDynamicSqlSupport` 类（内含强类型的 `SqlColumn` 常量）。
+> 生成包名规则：实体包以 `.entity/.model/.domain/.pojo` 结尾时替换为同级 `.mapper.support`
+> （如 `com.example.entity` → `com.example.mapper.support`），以 `.eo` 结尾时替换为 `.dao.support`，
+> 其他情况在实体包后追加 `.mapper.support`。*
 
 ### 5. 定义 Mapper 接口
 
-继承 `BaseBizMapper<T, D>` 或者基础版的 `BaseMapperPure<T>`：
+继承 `BaseMapperPure<T>`：
 
 ```java
 package com.example.mapper;
@@ -187,8 +211,8 @@ public class UserService {
         // 1. Where 强类型安全拼接
         // 2. 全自动追加逻辑删除约束
         // 3. User 查出后无缝转换为 UserDto 列表
-        return userMapper.selectAsList(UserDto.class, c -> c.and(username, isLike("%" + targetName + "%"))
-                .orderBy(id.descending()));
+        return userMapper.selectAsList(UserDto.class,
+                c -> c.and(username, isLike("%" + targetName + "%")));
     }
 }
 ```
@@ -249,7 +273,8 @@ PageResult<User> page = userMapper.selectPage(query, PageRequest.of(1, 20));
 
 - **`@TableId`**
   标识主键字段。
-    - `autoIncrement`: 布尔值，默认为 `false`。如果为 `true`，框架会在底层插入时自动配置生成并回填主键。
+    - `autoIncrement`: 布尔值，默认为 `false`。为 `true` 时主键由数据库 AUTO_INCREMENT 生成，插入不会显式覆盖 null 主键；
+      受 MyBatis Provider 机制限制，**当前不会将生成的主键回填到实体字段**，如需获取主键请按唯一业务列回查或改用应用侧 ID。
 
 - **`@LogicDelete`**
   标识逻辑删除字段。标记该注解后，框架会在查询和更新时自动织入过滤条件，并在调用删除方法时自动转为更新逻辑删除状态。

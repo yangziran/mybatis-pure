@@ -27,6 +27,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -95,7 +96,8 @@ class MybatisEncryptInterceptorTests {
     }
 
     /**
-     * 注解字段加密：带 @EncryptField 的字段被加密为 ENC_ 前缀密文，未标注字段保持原样
+     * 注解字段加密：参数绑定期间带 @EncryptField 的字段为 ENC_ 前缀密文、未标注字段保持原样；
+     * 绑定完成后实体恢复明文，调用方不残留密文
      */
     @Test
     void shouldEncryptAnnotatedFieldOnly() throws Throwable {
@@ -103,10 +105,19 @@ class MybatisEncryptInterceptorTests {
         user.setName("张三");
         user.setPhone("13800000000");
 
-        invokeIntercept(user);
+        AtomicReference<String> boundPhone = new AtomicReference<>();
+        AtomicReference<String> boundName = new AtomicReference<>();
+        invokeIntercept(user, () -> {
+            boundPhone.set(user.getPhone());
+            boundName.set(user.getName());
+        });
 
-        assertTrue(user.getPhone().startsWith(SecurityConstants.ENCRYPT_HEADER));
-        assertNotEquals("13800000000", user.getPhone());
+        // 参数绑定期间：加密字段为密文，未标注字段保持原样
+        assertTrue(boundPhone.get().startsWith(SecurityConstants.ENCRYPT_HEADER));
+        assertNotEquals("13800000000", boundPhone.get());
+        assertEquals("张三", boundName.get());
+        // 绑定完成后：实体恢复明文
+        assertEquals("13800000000", user.getPhone());
         assertEquals("张三", user.getName());
     }
 
@@ -135,11 +146,13 @@ class MybatisEncryptInterceptorTests {
         User user = new User();
         user.setPhone("13800000000");
 
-        invokeIntercept(user);
+        AtomicReference<String> boundPhone = new AtomicReference<>();
+        invokeIntercept(user, () -> boundPhone.set(user.getPhone()));
 
         // 与直接使用 SM4 工具加密的密文一致（ECB 确定性加密），证明回退到了全局 SM4 配置
         String expected = SecurityConstants.ENCRYPT_HEADER + EncryptUtils.encryptBySm4("13800000000", SM4_KEY);
-        assertEquals(expected, user.getPhone());
+        assertEquals(expected, boundPhone.get());
+        assertEquals("13800000000", user.getPhone());
     }
 
     /**
@@ -153,10 +166,12 @@ class MybatisEncryptInterceptorTests {
         User user = new User();
         user.setPhone("13800000000");
 
-        invokeIntercept(user);
+        AtomicReference<String> boundPhone = new AtomicReference<>();
+        invokeIntercept(user, () -> boundPhone.set(user.getPhone()));
 
         String expected = SecurityConstants.ENCRYPT_HEADER + EncryptUtils.encryptByAes("13800000000", AES_KEY);
-        assertEquals(expected, user.getPhone());
+        assertEquals(expected, boundPhone.get());
+        assertEquals("13800000000", user.getPhone());
     }
 
     /**
@@ -175,10 +190,19 @@ class MybatisEncryptInterceptorTests {
         parameterObject.put("user", user1);
         parameterObject.put("list", list);
 
-        invokeIntercept(parameterObject);
+        AtomicReference<String> boundPhone1 = new AtomicReference<>();
+        AtomicReference<String> boundPhone2 = new AtomicReference<>();
+        invokeIntercept(parameterObject, () -> {
+            boundPhone1.set(user1.getPhone());
+            boundPhone2.set(user2.getPhone());
+        });
 
-        assertTrue(user1.getPhone().startsWith(SecurityConstants.ENCRYPT_HEADER));
-        assertTrue(user2.getPhone().startsWith(SecurityConstants.ENCRYPT_HEADER));
+        // 参数绑定期间：嵌套对象均为密文
+        assertTrue(boundPhone1.get().startsWith(SecurityConstants.ENCRYPT_HEADER));
+        assertTrue(boundPhone2.get().startsWith(SecurityConstants.ENCRYPT_HEADER));
+        // 绑定完成后：全部恢复明文
+        assertEquals("13800000001", user1.getPhone());
+        assertEquals("13800000002", user2.getPhone());
     }
 
     /**
@@ -191,13 +215,19 @@ class MybatisEncryptInterceptorTests {
         subUser.setEmail("test@example.com");
         subUser.setAddress("北京市海淀区");
 
-        invokeIntercept(subUser);
+        AtomicReference<String> boundPhone = new AtomicReference<>();
+        AtomicReference<String> boundAddress = new AtomicReference<>();
+        invokeIntercept(subUser, () -> {
+            boundPhone.set(subUser.getPhone());
+            boundAddress.set(subUser.getAddress());
+        });
 
-        // 父类加密字段
-        assertTrue(subUser.getPhone().startsWith(SecurityConstants.ENCRYPT_HEADER));
-        // 子类自有加密字段
-        assertTrue(subUser.getAddress().startsWith(SecurityConstants.ENCRYPT_HEADER));
-        // 未标注注解的字段保持明文
+        // 参数绑定期间：父类与子类加密字段均为密文
+        assertTrue(boundPhone.get().startsWith(SecurityConstants.ENCRYPT_HEADER));
+        assertTrue(boundAddress.get().startsWith(SecurityConstants.ENCRYPT_HEADER));
+        // 绑定完成后：恢复明文，未标注注解的字段始终为明文
+        assertEquals("13800000000", subUser.getPhone());
+        assertEquals("北京市海淀区", subUser.getAddress());
         assertEquals("test@example.com", subUser.getEmail());
     }
 
@@ -262,7 +292,14 @@ class MybatisEncryptInterceptorTests {
      * 构造 Invocation 并触发拦截器（ParameterHandler#setParameters 语义桩，不执行真实参数绑定）
      */
     private void invokeIntercept(Object parameterObject) throws Throwable {
-        StubParameterHandler handler = new StubParameterHandler(parameterObject);
+        invokeIntercept(parameterObject, null);
+    }
+
+    /**
+     * 构造 Invocation 并触发拦截器，bindingProbe 在参数绑定时刻执行（用于观测绑定期间的字段值）
+     */
+    private void invokeIntercept(Object parameterObject, Runnable bindingProbe) throws Throwable {
+        StubParameterHandler handler = new StubParameterHandler(parameterObject, bindingProbe);
         interceptor.intercept(buildInvocation(handler));
     }
 
@@ -275,12 +312,17 @@ class MybatisEncryptInterceptorTests {
     }
 
     /**
-     * ParameterHandler 测试桩：记录下游参数绑定方法是否被调用
+     * ParameterHandler 测试桩：记录下游参数绑定方法是否被调用，并可挂接绑定时刻探针
      */
-    private record StubParameterHandler(Object parameterObject, AtomicBoolean proceeded) implements ParameterHandler {
+    private record StubParameterHandler(Object parameterObject, AtomicBoolean proceeded,
+                                        Runnable bindingProbe) implements ParameterHandler {
 
         private StubParameterHandler(Object parameterObject) {
-            this(parameterObject, new AtomicBoolean());
+            this(parameterObject, null);
+        }
+
+        private StubParameterHandler(Object parameterObject, Runnable bindingProbe) {
+            this(parameterObject, new AtomicBoolean(), bindingProbe);
         }
 
         @Override
@@ -290,6 +332,9 @@ class MybatisEncryptInterceptorTests {
 
         @Override
         public void setParameters(PreparedStatement ps) {
+            if (bindingProbe != null) {
+                bindingProbe.run();
+            }
             proceeded.set(true);
         }
 

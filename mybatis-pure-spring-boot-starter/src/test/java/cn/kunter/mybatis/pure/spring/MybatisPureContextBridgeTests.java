@@ -1,6 +1,7 @@
 package cn.kunter.mybatis.pure.spring;
 
 import cn.kunter.mybatis.pure.metadata.EntityMetadata;
+import cn.kunter.mybatis.pure.metadata.RuntimeSqlTable;
 import cn.kunter.mybatis.pure.spi.AuditFillHandler;
 import cn.kunter.mybatis.pure.spi.DataFilterHandler;
 import cn.kunter.mybatis.pure.spi.DtoMapperHandler;
@@ -10,6 +11,8 @@ import cn.kunter.mybatis.pure.spring.spi.SpringDataFilterHandler;
 import cn.kunter.mybatis.pure.spring.spi.SpringDtoMapperHandler;
 import org.junit.jupiter.api.Test;
 import org.mybatis.dynamic.sql.AndOrCriteriaGroup;
+import org.mybatis.dynamic.sql.SqlBuilder;
+import org.mybatis.dynamic.sql.SqlColumn;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.core.annotation.Order;
 
@@ -20,6 +23,12 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Spring 上下文桥接与三类 SPI 委托测试。 */
 class MybatisPureContextBridgeTests {
+
+    @SuppressWarnings("unchecked")
+    private static AndOrCriteriaGroup criterion(String column) {
+        return SqlBuilder.and((SqlColumn<Object>) new RuntimeSqlTable("t_filter").column(column),
+                SqlBuilder.isEqualTo((Object) 1));
+    }
 
     @Test
     void springBridge_resolvesBeanAndDelegatesSpiCalls() {
@@ -67,6 +76,50 @@ class MybatisPureContextBridgeTests {
     }
 
     @Test
+    void springBridge_mergesAllDataFilterHandlersInOrderAndSkipsItself() {
+        List<String> calls = new ArrayList<>();
+        SpringDataFilterHandler filter = new SpringDataFilterHandler();
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(FirstFilterHandler.class, () -> new FirstFilterHandler(calls));
+            context.registerBean(SecondFilterHandler.class, () -> new SecondFilterHandler(calls));
+            context.registerBean(SpringDataFilterHandler.class, () -> filter);
+            context.refresh();
+            new MybatisPureContextBridge().initialize(context);
+
+            List<AndOrCriteriaGroup> filters = filter.getGlobalFilters(null);
+
+            assertEquals(List.of("first", "second"), calls);
+            assertEquals(2, filters.size(), "多个数据过滤处理器的条件必须全部合并，禁止静默丢弃");
+        }
+    }
+
+    @Test
+    void springBridge_dataFilterFailurePropagatesInsteadOfSilentEmpty() {
+        SpringDataFilterHandler filter = new SpringDataFilterHandler();
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(FailingFilterHandler.class);
+            context.registerBean(SpringDataFilterHandler.class, () -> filter);
+            context.refresh();
+            new MybatisPureContextBridge().initialize(context);
+
+            IllegalStateException ex = assertThrows(IllegalStateException.class, () -> filter.getGlobalFilters(null));
+            assertEquals("filter-boom", ex.getMessage(), "数据过滤处理器异常必须向上抛出，禁止降级为无过滤查询");
+        }
+    }
+
+    @Test
+    void springBridge_getBeansFailsFastWhenContextBroken() {
+        AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
+        context.registerBean(TestHandler.class);
+        context.refresh();
+        new MybatisPureContextBridge().initialize(context);
+        context.close();
+
+        assertThrows(IllegalStateException.class, () -> MybatisPureContextBridge.getBeans(DataFilterHandler.class),
+                "上下文已关闭时解析Bean必须快速失败，禁止静默返回空集合");
+    }
+
+    @Test
     void springBridge_replacesClosedContextWhenRebuilt() {
         TestHandler oldHandler;
         try (AnnotationConfigApplicationContext oldContext = new AnnotationConfigApplicationContext()) {
@@ -84,6 +137,46 @@ class MybatisPureContextBridgeTests {
             assertSame(newContext, MybatisPureContextBridge.getApplicationContext());
             assertNotSame(oldHandler, MybatisPureContextBridge.getBean(TestHandler.class));
             assertSame(newContext.getBean(TestHandler.class), MybatisPureContextBridge.getBean(TestHandler.class));
+        }
+    }
+
+    @Order(1)
+    static class FirstFilterHandler implements DataFilterHandler {
+
+        private final List<String> calls;
+
+        FirstFilterHandler(List<String> calls) {
+            this.calls = calls;
+        }
+
+        @Override
+        public List<AndOrCriteriaGroup> getGlobalFilters(EntityMetadata metadata) {
+            calls.add("first");
+            return List.of(criterion("c1"));
+        }
+    }
+
+    @Order(2)
+    static class SecondFilterHandler implements DataFilterHandler {
+
+        private final List<String> calls;
+
+        SecondFilterHandler(List<String> calls) {
+            this.calls = calls;
+        }
+
+        @Override
+        public List<AndOrCriteriaGroup> getGlobalFilters(EntityMetadata metadata) {
+            calls.add("second");
+            return List.of(criterion("c2"));
+        }
+    }
+
+    static class FailingFilterHandler implements DataFilterHandler {
+
+        @Override
+        public List<AndOrCriteriaGroup> getGlobalFilters(EntityMetadata metadata) {
+            throw new IllegalStateException("filter-boom");
         }
     }
 
