@@ -54,11 +54,9 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
-                <version>3.15.0</version>
                 <configuration>
-                    <source>${java.version}</source>
-                    <target>${java.version}</target>
-                    <compilerArgument>-proc:none</compilerArgument>
+                    <!-- 继承父 POM 的 release 17，编译 APT 自身时禁用注解处理，避免处理器自举 -->
+                    <proc>none</proc>
                 </configuration>
             </plugin>
         </plugins>
