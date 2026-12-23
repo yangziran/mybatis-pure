@@ -30,9 +30,11 @@ import org.mybatis.dynamic.sql.update.UpdateModel;
 import org.mybatis.dynamic.sql.update.render.UpdateStatementProvider;
 import org.mybatis.dynamic.sql.util.mybatis3.MyBatis3Utils;
 import org.mybatis.dynamic.sql.where.WhereApplier;
+import org.mybatis.dynamic.sql.where.WhereModel;
 
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 import java.util.regex.Pattern;
 
 /**
@@ -135,6 +137,17 @@ public interface BaseMapperPure<T> {
         return InternalSqlProviderAdapter.executeInternal(() -> __executeCount(statement));
     }
 
+    private List<Map<String, Object>> doExecuteSelectProjection(SelectStatementProvider statement) {
+        List<Map<String, Object>> rows = InternalSqlProviderAdapter.executeInternal(() -> __executeSelectProjection(statement));
+        List<Map<String, Object>> normalized = new ArrayList<>(rows.size());
+        for (Map<String, Object> row : rows) {
+            Map<String, Object> lowerKeyRow = new LinkedHashMap<>();
+            row.forEach((key, value) -> lowerKeyRow.put(key == null ? null : key.toLowerCase(Locale.ROOT), value));
+            normalized.add(lowerKeyRow);
+        }
+        return normalized;
+    }
+
     private int doExecuteUpdate(UpdateStatementProvider statement) {
         return InternalSqlProviderAdapter.executeInternal(() -> __executeUpdate(statement));
     }
@@ -158,6 +171,10 @@ public interface BaseMapperPure<T> {
     /** 框架内部原语，业务代码禁止直接调用 */
     @SelectProvider(type = InternalSqlProviderAdapter.class, method = "select")
     long __executeCount(SelectStatementProvider statement);
+
+    /** 框架内部原语，业务代码禁止直接调用 */
+    @SelectProvider(type = InternalSqlProviderAdapter.class, method = "select")
+    List<Map<String, Object>> __executeSelectProjection(SelectStatementProvider statement);
 
     /**
      * 获取当前 Mapper 绑定的实体元数据
@@ -223,16 +240,7 @@ public interface BaseMapperPure<T> {
     default List<T> select(Consumer<QueryExpressionDSL<SelectModel>.QueryExpressionWhereBuilder> whereApplier) {
         var builder = SqlBuilder.select(columns()).from(table());
         builder.configureStatement(c -> c.setNonRenderingWhereClauseAllowed(true));
-        var whereBuilder = builder.where();
-
-        List<AndOrCriteriaGroup> filters = getGlobalFilters();
-        if (filters != null && !filters.isEmpty()) {
-            whereBuilder.and(filters);
-        }
-
-        if (whereApplier != null) {
-            whereApplier.accept(whereBuilder);
-        }
+        applySelectConditions(builder, whereApplier);
         return doExecuteSelectMany(builder.build().render(RenderingStrategies.MYBATIS3));
     }
 
@@ -247,16 +255,7 @@ public interface BaseMapperPure<T> {
                            SqlColumn<?> sortColumn, boolean descending) {
         var builder = SqlBuilder.select(columns()).from(table());
         builder.configureStatement(c -> c.setNonRenderingWhereClauseAllowed(true));
-        var whereBuilder = builder.where();
-
-        List<AndOrCriteriaGroup> filters = getGlobalFilters();
-        if (filters != null && !filters.isEmpty()) {
-            whereBuilder.and(filters);
-        }
-
-        if (whereApplier != null) {
-            whereApplier.accept(whereBuilder);
-        }
+        applySelectConditions(builder, whereApplier);
 
         var queryDsl = sortColumn != null ? builder.orderBy(descending ? sortColumn.descending() : sortColumn) :
                 builder;
@@ -276,16 +275,7 @@ public interface BaseMapperPure<T> {
                                SqlColumn<?> sortColumn, boolean descending, long offset, long limit) {
         var builder = SqlBuilder.select(columns()).from(table());
         builder.configureStatement(c -> c.setNonRenderingWhereClauseAllowed(true));
-        var whereBuilder = builder.where();
-
-        List<AndOrCriteriaGroup> filters = getGlobalFilters();
-        if (filters != null && !filters.isEmpty()) {
-            whereBuilder.and(filters);
-        }
-
-        if (whereApplier != null) {
-            whereApplier.accept(whereBuilder);
-        }
+        applySelectConditions(builder, whereApplier);
 
         var queryDsl = sortColumn != null ? builder.orderBy(descending ? sortColumn.descending() : sortColumn) :
                 builder;
@@ -349,8 +339,6 @@ public interface BaseMapperPure<T> {
             if (batch.isEmpty()) {
                 break;
             }
-            consumer.accept(List.copyOf(batch));
-            processed += batch.size();
             Object lastId;
             try {
                 lastId = metadata().idColumn().orElseThrow().field().get(batch.get(batch.size() - 1));
@@ -361,6 +349,8 @@ public interface BaseMapperPure<T> {
                 throw new MyBatisPureException("游标批读仅支持数值主键");
             }
             afterId = number.longValue();
+            consumer.accept(List.copyOf(batch));
+            processed += batch.size();
             if (batch.size() < fetchSize) {
                 break;
             }
@@ -376,16 +366,7 @@ public interface BaseMapperPure<T> {
     default Optional<T> selectOne(Consumer<QueryExpressionDSL<SelectModel>.QueryExpressionWhereBuilder> whereApplier) {
         var builder = SqlBuilder.select(columns()).from(table());
         builder.configureStatement(c -> c.setNonRenderingWhereClauseAllowed(true));
-        var whereBuilder = builder.where();
-
-        List<AndOrCriteriaGroup> filters = getGlobalFilters();
-        if (filters != null && !filters.isEmpty()) {
-            whereBuilder.and(filters);
-        }
-
-        if (whereApplier != null) {
-            whereApplier.accept(whereBuilder);
-        }
+        applySelectConditions(builder, whereApplier);
         return doExecuteSelectOne(builder.build().render(RenderingStrategies.MYBATIS3));
     }
 
@@ -412,7 +393,7 @@ public interface BaseMapperPure<T> {
         var whereBuilder = builder.where();
         List<AndOrCriteriaGroup> filters = getGlobalFilters();
         if (!filters.isEmpty()) {
-            whereBuilder.and(filters);
+            whereBuilder.and(SqlBuilder.group(filters));
         }
         whereBuilder.and(idCol, SqlBuilder.isEqualTo(id));
         return doExecuteSelectOne(whereBuilder.forUpdate().build().render(RenderingStrategies.MYBATIS3));
@@ -423,6 +404,27 @@ public interface BaseMapperPure<T> {
     // ==========================================
 
     /**
+     * 按指定投影列与条件执行只读投影/聚合查询，自动织入全局过滤条件。
+     * 仅用于 Mapper 层数据库端 SUM/COUNT 等聚合或专用只读投影，返回列别名到值的映射；
+     * 为屏蔽 H2/MySQL 别名大小写方言差异，返回 Map 的 key 统一归一化为小写（建议投影别名直接使用小写）；
+     * 无匹配行时 SUM 等聚合值为 null，COUNT 为 0。
+     * @param projectionColumns 投影列（通过 Dynamic SQL 强类型列与聚合函数组装，并显式指定别名）
+     * @param whereApplier WHERE 条件构造器
+     * @return 投影结果列表
+     */
+    default List<Map<String, Object>> selectProjection(BasicColumn[] projectionColumns,
+            Consumer<QueryExpressionDSL<SelectModel>.QueryExpressionWhereBuilder> whereApplier) {
+        Objects.requireNonNull(projectionColumns, "投影列不能为空");
+        if (projectionColumns.length == 0) {
+            throw new IllegalArgumentException("投影列不能为空数组");
+        }
+        var builder = SqlBuilder.select(projectionColumns).from(table());
+        builder.configureStatement(c -> c.setNonRenderingWhereClauseAllowed(true));
+        applySelectConditions(builder, whereApplier);
+        return doExecuteSelectProjection(builder.build().render(RenderingStrategies.MYBATIS3));
+    }
+
+    /**
      * 根据条件统计记录数
      * @param whereApplier WHERE 条件构造器
      * @return 记录数
@@ -430,15 +432,15 @@ public interface BaseMapperPure<T> {
     default long count(Consumer<CountDSL<SelectModel>.CountWhereBuilder> whereApplier) {
         var builder = SqlBuilder.countFrom(table());
         builder.configureStatement(c -> c.setNonRenderingWhereClauseAllowed(true));
-        var whereBuilder = builder.where();
-
-        List<AndOrCriteriaGroup> filters = getGlobalFilters();
-        if (filters != null && !filters.isEmpty()) {
-            whereBuilder.and(filters);
-        }
-
+        var userBuilder = SqlBuilder.countFrom(table());
+        userBuilder.configureStatement(c -> c.setNonRenderingWhereClauseAllowed(true));
         if (whereApplier != null) {
-            whereApplier.accept(whereBuilder);
+            whereApplier.accept(userBuilder.where());
+        }
+        var whereBuilder = builder.where();
+        List<AndOrCriteriaGroup> criteria = mergedCriteria(userBuilder.build().queryExpressions().findFirst().orElseThrow().whereModel().orElse(null), getGlobalFilters());
+        if (!criteria.isEmpty()) {
+            whereBuilder.and(criteria);
         }
         return doExecuteCount(builder.build().render(RenderingStrategies.MYBATIS3));
     }
@@ -451,24 +453,20 @@ public interface BaseMapperPure<T> {
      */
     default int insert(T entity) {
         List<AuditFillHandler> handlers = SpiManager.getAuditFillHandlers();
-        handlers.forEach(h -> h.fillInsert(entity, metadata()));
-        try {
-            return MyBatis3Utils.insert(this::doExecuteInsert, entity, table(), (InsertDSL<T> c) -> {
-                for (ColumnMetadata colMeta : metadata().columns()) {
-                    try {
-                        Object value = colMeta.field().get(entity);
-                        if (value != null) {
-                            c.map((SqlColumn<Object>) colMeta.column()).toProperty(colMeta.field().getName());
+        return executeWithAudit(entity, handlers, true, () -> MyBatis3Utils.insert(this::doExecuteInsert, entity, table(),
+                (InsertDSL<T> c) -> {
+                    for (ColumnMetadata colMeta : metadata().columns()) {
+                        try {
+                            Object value = colMeta.field().get(entity);
+                            if (value != null) {
+                                c.map((SqlColumn<Object>) colMeta.column()).toProperty(colMeta.field().getName());
+                            }
+                        } catch (Exception e) {
+                            throw new MyBatisPureException("无法读取实体字段值: " + colMeta.property(), e);
                         }
-                    } catch (Exception e) {
-                        throw new MyBatisPureException("无法读取实体字段值: " + colMeta.property(), e);
                     }
-                }
-                return c;
-            });
-        } finally {
-            handlers.forEach(h -> h.afterWrite(entity, metadata()));
-        }
+                    return c;
+                }));
     }
 
     /** 选择性批量插入：按非空列分组，保留数据库 DEFAULT，并限制单批大小。 */
@@ -484,7 +482,8 @@ public interface BaseMapperPure<T> {
             throw new IllegalArgumentException("批量插入大小必须在1到2000之间");
         }
         List<AuditFillHandler> handlers = SpiManager.getAuditFillHandlers();
-        List<T> filledEntities = new ArrayList<>();
+        Map<T, List<AuditFillHandler>> filledEntities = new IdentityHashMap<>();
+        Throwable failure = null;
         try {
             Map<List<String>, List<T>> groups = new LinkedHashMap<>();
             Map<List<String>, List<ColumnMetadata>> groupColumns = new HashMap<>();
@@ -493,8 +492,7 @@ public interface BaseMapperPure<T> {
                     throw new MyBatisPureException("批量插入不允许包含null实体");
                 }
                 T current = entity;
-                handlers.forEach(h -> h.fillInsert(current, metadata()));
-                filledEntities.add(current);
+                fillHandlers(current, handlers, true, filledEntities);
                 List<ColumnMetadata> nonNullColumns = new ArrayList<>();
                 for (ColumnMetadata colMeta : metadata().columns()) {
                     try {
@@ -522,8 +520,11 @@ public interface BaseMapperPure<T> {
                 }
             }
             return affected;
+        } catch (RuntimeException | Error e) {
+            failure = e;
+            throw e;
         } finally {
-            filledEntities.forEach(entity -> handlers.forEach(h -> h.afterWrite(entity, metadata())));
+            afterWriteHandlers(filledEntities, failure);
         }
     }
 
@@ -543,11 +544,14 @@ public interface BaseMapperPure<T> {
         if (entities == null || entities.isEmpty()) return 0;
         List<AuditFillHandler> handlers = SpiManager.getAuditFillHandlers();
         List<T> allEntities = new ArrayList<>(entities);
-        List<T> filledEntities = new ArrayList<>();
+        Map<T, List<AuditFillHandler>> filledEntities = new IdentityHashMap<>();
+        Throwable failure = null;
         try {
             for (T entity : allEntities) {
-                handlers.forEach(h -> h.fillInsert(entity, metadata()));
-                filledEntities.add(entity);
+                if (entity == null) {
+                    throw new MyBatisPureException("批量插入不允许包含null实体");
+                }
+                fillHandlers(entity, handlers, true, filledEntities);
             }
             int batchLimit = (int) MAX_INSERT_BATCH_SIZE;
             int affected = 0;
@@ -562,8 +566,11 @@ public interface BaseMapperPure<T> {
                         });
             }
             return affected;
+        } catch (RuntimeException | Error e) {
+            failure = e;
+            throw e;
         } finally {
-            filledEntities.forEach(entity -> handlers.forEach(h -> h.afterWrite(entity, metadata())));
+            afterWriteHandlers(filledEntities, failure);
         }
     }
 
@@ -576,8 +583,7 @@ public interface BaseMapperPure<T> {
     default int updateById(T entity) {
         rejectVersionBypass("updateById");
         List<AuditFillHandler> handlers = SpiManager.getAuditFillHandlers();
-        handlers.forEach(h -> h.fillUpdate(entity, metadata()));
-        try {
+        return executeWithAudit(entity, handlers, false, () -> {
             SqlColumn<Object> idCol = (SqlColumn<Object>) metadata().idColumn()
                     .orElseThrow(() -> new IllegalArgumentException("No @TableId found for " + metadata().entityType()
                             .getName())).column();
@@ -612,14 +618,12 @@ public interface BaseMapperPure<T> {
 
             List<AndOrCriteriaGroup> filters = getGlobalFilters();
             if (filters != null && !filters.isEmpty()) {
-                whereBuilder.and(filters);
+                whereBuilder.and(SqlBuilder.group(filters));
             }
 
             UpdateStatementProvider provider = builder.build().render(RenderingStrategies.MYBATIS3);
             return doExecuteUpdate(provider);
-        } finally {
-            handlers.forEach(h -> h.afterWrite(entity, metadata()));
-        }
+        });
     }
 
     /** 选择性乐观锁更新：WHERE 同时限定主键和旧版本，成功时写入下一版本。 */
@@ -635,12 +639,7 @@ public interface BaseMapperPure<T> {
     private int updateByIdWithVersion(T entity, boolean selective) {
         Objects.requireNonNull(entity, "更新实体不能为空");
         List<AuditFillHandler> handlers = SpiManager.getAuditFillHandlers();
-        handlers.forEach(h -> h.fillUpdate(entity, metadata()));
-        try {
-            return doUpdateByIdWithVersion(entity, selective);
-        } finally {
-            handlers.forEach(h -> h.afterWrite(entity, metadata()));
-        }
+        return executeWithAudit(entity, handlers, false, () -> doUpdateByIdWithVersion(entity, selective));
     }
 
     private int doUpdateByIdWithVersion(T entity, boolean selective) {
@@ -679,7 +678,7 @@ public interface BaseMapperPure<T> {
                     .and((SqlColumn<Object>) versionMeta.column(), SqlBuilder.isEqualTo(expectedVersion));
             List<AndOrCriteriaGroup> filters = getGlobalFilters();
             if (!filters.isEmpty()) {
-                whereBuilder.and(filters);
+                whereBuilder.and(SqlBuilder.group(filters));
             }
             return doExecuteUpdate(builder.build().render(RenderingStrategies.MYBATIS3));
         } catch (IllegalAccessException e) {
@@ -696,8 +695,7 @@ public interface BaseMapperPure<T> {
     default int updateByIdAll(T entity) {
         rejectVersionBypass("updateByIdAll");
         List<AuditFillHandler> handlers = SpiManager.getAuditFillHandlers();
-        handlers.forEach(h -> h.fillUpdate(entity, metadata()));
-        try {
+        return executeWithAudit(entity, handlers, false, () -> {
             SqlColumn<Object> idCol = (SqlColumn<Object>) metadata().idColumn()
                     .orElseThrow(() -> new IllegalArgumentException("No @TableId found for " + metadata().entityType()
                             .getName())).column();
@@ -730,14 +728,12 @@ public interface BaseMapperPure<T> {
 
             List<AndOrCriteriaGroup> filters = getGlobalFilters();
             if (filters != null && !filters.isEmpty()) {
-                whereBuilder.and(filters);
+                whereBuilder.and(SqlBuilder.group(filters));
             }
 
             UpdateStatementProvider provider = builder.build().render(RenderingStrategies.MYBATIS3);
             return doExecuteUpdate(provider);
-        } finally {
-            handlers.forEach(h -> h.afterWrite(entity, metadata()));
-        }
+        });
     }
 
     /**
@@ -750,18 +746,12 @@ public interface BaseMapperPure<T> {
         var builder = SqlBuilder.update(table());
         if (applier != null) applier.accept(builder);
 
-        // 先验证调用方自己的条件，禁止用逻辑删除/租户过滤把无条件更新伪装成安全更新。
-        UpdateStatementProvider userStatement = builder.build().render(RenderingStrategies.MYBATIS3);
+        UpdateModel userModel = builder.build();
+        UpdateStatementProvider userStatement = userModel.render(RenderingStrategies.MYBATIS3);
         if (!containsWhereClause(userStatement.getUpdateStatement())) {
             throw new IllegalStateException("【安全阻断】常规 update 操作必须包含调用方 where 条件。若确需全表更新，请显式调用 updateAll 方法！");
         }
-        List<AndOrCriteriaGroup> filters = getGlobalFilters();
-        if (filters != null && !filters.isEmpty()) {
-            builder.where().and(filters);
-        }
-
-        UpdateStatementProvider provider = builder.build().render(RenderingStrategies.MYBATIS3);
-        return doExecuteUpdate(provider);
+        return doExecuteUpdate(renderUpdateWithFilters(userModel));
     }
 
     // ==========================================
@@ -777,11 +767,7 @@ public interface BaseMapperPure<T> {
         var builder = SqlBuilder.update(table());
         if (applier != null) applier.accept(builder);
 
-        List<AndOrCriteriaGroup> filters = getGlobalFilters();
-        if (filters != null && !filters.isEmpty()) {
-            builder.where().and(filters);
-        }
-        return doExecuteUpdateAll(builder.build().render(RenderingStrategies.MYBATIS3));
+        return doExecuteUpdateAll(renderUpdateWithFilters(builder.build()));
     }
 
     /**
@@ -803,7 +789,7 @@ public interface BaseMapperPure<T> {
 
             List<AndOrCriteriaGroup> filters = getGlobalFilters();
             if (filters != null && !filters.isEmpty()) {
-                whereBuilder.and(filters);
+                whereBuilder.and(SqlBuilder.group(filters));
             }
             return doExecuteUpdate(builder.build().render(RenderingStrategies.MYBATIS3));
         } else {
@@ -811,7 +797,7 @@ public interface BaseMapperPure<T> {
             var whereBuilder = builder.where(idCol, SqlBuilder.isEqualTo(id));
             List<AndOrCriteriaGroup> filters = getGlobalFilters();
             if (filters != null && !filters.isEmpty()) {
-                whereBuilder.and(filters);
+                whereBuilder.and(SqlBuilder.group(filters));
             }
             return doExecuteDelete(builder.build().render(RenderingStrategies.MYBATIS3));
         }
@@ -828,46 +814,151 @@ public interface BaseMapperPure<T> {
                 && whereApplier.subCriteria().isEmpty())) {
             throw new IllegalStateException("【安全阻断】常规 delete 操作必须包含调用方 where 条件。若确需全表删除，请显式调用 deleteAll 方法！");
         }
+        var userDelete = SqlBuilder.deleteFrom(table());
+        userDelete.configureStatement(c -> c.setNonRenderingWhereClauseAllowed(true));
+        userDelete.applyWhere(whereApplier);
+        DeleteStatementProvider userStatement = userDelete.build().render(RenderingStrategies.MYBATIS3);
+        if (!containsWhereClause(userStatement.getDeleteStatement())) {
+            throw new IllegalStateException("【安全阻断】常规 delete 操作必须包含实际渲染的调用方 where 条件。若确需全表删除，请显式调用 deleteAll 方法！");
+        }
+        CriteriaGroup userCriterion = groupedCriterion(whereApplier.initialCriterion(), whereApplier.subCriteria());
+        List<AndOrCriteriaGroup> filters = getGlobalFilters();
         if (metadata().logicDeleteColumn().isPresent()) {
             var colMeta = metadata().logicDeleteColumn().get();
             var builder = SqlBuilder.update(table());
             builder.set((SqlColumn<Object>) colMeta.column()).equalTo(colMeta.logicDeletedValue());
-
-            var whereBuilder = whereApplier != null ? builder.applyWhere(whereApplier) : builder.where();
-
-            List<AndOrCriteriaGroup> filters = getGlobalFilters();
-            if (filters != null && !filters.isEmpty()) {
-                whereBuilder.and(filters);
+            var whereBuilder = builder.where(userCriterion);
+            if (!filters.isEmpty()) {
+                whereBuilder.and(SqlBuilder.group(filters));
             }
+            return doExecuteUpdate(builder.build().render(RenderingStrategies.MYBATIS3));
+        }
+        var builder = SqlBuilder.deleteFrom(table());
+        var whereBuilder = builder.where(userCriterion);
+        if (!filters.isEmpty()) {
+            whereBuilder.and(SqlBuilder.group(filters));
+        }
+        return doExecuteDelete(builder.build().render(RenderingStrategies.MYBATIS3));
+    }
 
-            UpdateStatementProvider provider = builder.build().render(RenderingStrategies.MYBATIS3);
-            if (!containsWhereClause(provider.getUpdateStatement())) {
-                throw new IllegalStateException("【安全阻断】常规 delete 操作必须包含 where 条件。若确需全表清空，请显式调用 deleteAll 方法！");
+    private void applySelectConditions(QueryExpressionDSL<SelectModel> builder,
+            Consumer<QueryExpressionDSL<SelectModel>.QueryExpressionWhereBuilder> whereApplier) {
+        var userBuilder = SqlBuilder.select(columns()).from(table());
+        userBuilder.configureStatement(c -> c.setNonRenderingWhereClauseAllowed(true));
+        if (whereApplier != null) {
+            whereApplier.accept(userBuilder.where());
+        }
+        List<AndOrCriteriaGroup> criteria = mergedCriteria(userBuilder.build().queryExpressions().findFirst().orElseThrow().whereModel().orElse(null), getGlobalFilters());
+        if (!criteria.isEmpty()) {
+            builder.where().and(criteria);
+        }
+    }
+
+    private List<AndOrCriteriaGroup> mergedCriteria(WhereModel userWhere, List<AndOrCriteriaGroup> filters) {
+        List<AndOrCriteriaGroup> values = new ArrayList<>();
+        if (userWhere != null) {
+            SqlCriterion userCriterion = groupedCriterion(userWhere.initialCriterion(), userWhere.subCriteria());
+            if (userCriterion != null) {
+                values.add(SqlBuilder.and(userCriterion));
             }
-            return doExecuteUpdate(provider);
-        } else {
-            var builder = SqlBuilder.deleteFrom(table());
-            builder.configureStatement(c -> c.setNonRenderingWhereClauseAllowed(true));
+        }
+        if (filters != null && !filters.isEmpty()) {
+            values.add(SqlBuilder.and(SqlBuilder.group(filters)));
+        }
+        return values;
+    }
 
-            var whereBuilder = whereApplier != null ? builder.applyWhere(whereApplier) : builder.where();
+    private CriteriaGroup groupedCriterion(SqlCriterion initialCriterion, List<AndOrCriteriaGroup> subCriteria) {
+        List<AndOrCriteriaGroup> values = new ArrayList<>();
+        if (initialCriterion != null && !(initialCriterion instanceof NullCriterion)) {
+            values.add(SqlBuilder.and(initialCriterion));
+        }
+        values.addAll(subCriteria);
+        return values.isEmpty() ? null : SqlBuilder.group(values);
+    }
 
-            List<AndOrCriteriaGroup> filters = getGlobalFilters();
-            if (filters != null && !filters.isEmpty()) {
-                whereBuilder.and(filters);
+    private UpdateStatementProvider renderUpdateWithFilters(UpdateModel userModel) {
+        List<AndOrCriteriaGroup> criteria = mergedCriteria(userModel.whereModel().orElse(null), getGlobalFilters());
+        UpdateModel.Builder builder = UpdateModel.withTable(userModel.table())
+                .withColumnMappings(userModel.columnMappings().toList())
+                .withLimit(userModel.limit().orElse(null))
+                .withOrderByModel(userModel.orderByModel().orElse(null))
+                .withStatementConfiguration(userModel.statementConfiguration());
+        userModel.tableAlias().ifPresent(builder::withTableAlias);
+        if (!criteria.isEmpty()) {
+            WhereModel whereModel = new WhereModel.Builder()
+                    .withInitialCriterion(criteria.get(0).initialCriterion())
+                    .withSubCriteria(criteria.subList(1, criteria.size()))
+                    .build();
+            builder.withWhereModel(whereModel);
+        }
+        return builder.build().render(RenderingStrategies.MYBATIS3);
+    }
+
+    private int executeWithAudit(T entity, List<AuditFillHandler> handlers, boolean insert, IntSupplier action) {
+        Map<T, List<AuditFillHandler>> filled = new IdentityHashMap<>();
+        Throwable failure = null;
+        try {
+            fillHandlers(entity, handlers, insert, filled);
+            return action.getAsInt();
+        } catch (RuntimeException | Error e) {
+            failure = e;
+            throw e;
+        } finally {
+            afterWriteHandlers(filled, failure);
+        }
+    }
+
+    private void fillHandlers(T entity, List<AuditFillHandler> handlers, boolean insert,
+            Map<T, List<AuditFillHandler>> filled) {
+        List<AuditFillHandler> completed = filled.computeIfAbsent(entity, ignored -> new ArrayList<>());
+        for (AuditFillHandler handler : handlers) {
+            if (insert) {
+                handler.fillInsert(entity, metadata());
+            } else {
+                handler.fillUpdate(entity, metadata());
             }
+            completed.add(handler);
+        }
+    }
 
-            DeleteStatementProvider provider = builder.build().render(RenderingStrategies.MYBATIS3);
-            if (!containsWhereClause(provider.getDeleteStatement())) {
-                throw new IllegalStateException("【安全阻断】常规 delete 操作必须包含 where 条件。若确需全表清空，请显式调用 deleteAll 方法！");
+    private void afterWriteHandlers(Map<T, List<AuditFillHandler>> filled, Throwable failure) {
+        Throwable cleanupFailure = null;
+        for (Map.Entry<T, List<AuditFillHandler>> entry : filled.entrySet()) {
+            List<AuditFillHandler> handlers = entry.getValue();
+            for (int i = handlers.size() - 1; i >= 0; i--) {
+                try {
+                    handlers.get(i).afterWrite(entry.getKey(), metadata());
+                } catch (RuntimeException | Error e) {
+                    if (cleanupFailure == null) {
+                        cleanupFailure = e;
+                    } else {
+                        cleanupFailure.addSuppressed(e);
+                    }
+                }
             }
-            return doExecuteDelete(provider);
+        }
+        if (cleanupFailure != null) {
+            if (failure != null) {
+                failure.addSuppressed(cleanupFailure);
+            } else if (cleanupFailure instanceof RuntimeException runtimeException) {
+                throw runtimeException;
+            } else if (cleanupFailure instanceof Error error) {
+                throw error;
+            }
         }
     }
 
     /** 合并全局过滤与调用方条件，COUNT 和数据查询必须使用本方法。 */
     private List<AndOrCriteriaGroup> combinedCriteria(QuerySpec querySpec) {
-        List<AndOrCriteriaGroup> values = new ArrayList<>(getGlobalFilters());
-        values.addAll(querySpec.criteria());
+        List<AndOrCriteriaGroup> values = new ArrayList<>();
+        if (!querySpec.criteria().isEmpty()) {
+            values.add(SqlBuilder.and(SqlBuilder.group(querySpec.criteria())));
+        }
+        List<AndOrCriteriaGroup> filters = getGlobalFilters();
+        if (!filters.isEmpty()) {
+            values.add(SqlBuilder.and(SqlBuilder.group(filters)));
+        }
         return values;
     }
 
@@ -925,22 +1016,40 @@ public interface BaseMapperPure<T> {
             var builder = SqlBuilder.update(table());
             builder.set((SqlColumn<Object>) colMeta.column()).equalTo(colMeta.logicDeletedValue());
 
-            var whereBuilder = whereApplier != null ? builder.applyWhere(whereApplier) : builder.where();
-
+            var whereBuilder = builder.where();
+            List<AndOrCriteriaGroup> criteria = new ArrayList<>();
+            if (whereApplier != null) {
+                SqlCriterion userCriterion = groupedCriterion(whereApplier.initialCriterion(), whereApplier.subCriteria());
+                if (userCriterion != null) {
+                    criteria.add(SqlBuilder.and(userCriterion));
+                }
+            }
             List<AndOrCriteriaGroup> filters = getGlobalFilters();
-            if (filters != null && !filters.isEmpty()) {
-                whereBuilder.and(filters);
+            if (!filters.isEmpty()) {
+                criteria.add(SqlBuilder.and(SqlBuilder.group(filters)));
+            }
+            if (!criteria.isEmpty()) {
+                whereBuilder.and(criteria);
             }
             return doExecuteUpdateAll(builder.build().render(RenderingStrategies.MYBATIS3));
         } else {
             var builder = SqlBuilder.deleteFrom(table());
             builder.configureStatement(c -> c.setNonRenderingWhereClauseAllowed(true));
 
-            var whereBuilder = whereApplier != null ? builder.applyWhere(whereApplier) : builder.where();
-
+            var whereBuilder = builder.where();
+            List<AndOrCriteriaGroup> criteria = new ArrayList<>();
+            if (whereApplier != null) {
+                SqlCriterion userCriterion = groupedCriterion(whereApplier.initialCriterion(), whereApplier.subCriteria());
+                if (userCriterion != null) {
+                    criteria.add(SqlBuilder.and(userCriterion));
+                }
+            }
             List<AndOrCriteriaGroup> filters = getGlobalFilters();
-            if (filters != null && !filters.isEmpty()) {
-                whereBuilder.and(filters);
+            if (!filters.isEmpty()) {
+                criteria.add(SqlBuilder.and(SqlBuilder.group(filters)));
+            }
+            if (!criteria.isEmpty()) {
+                whereBuilder.and(criteria);
             }
             return doExecuteDeleteAll(builder.build().render(RenderingStrategies.MYBATIS3));
         }

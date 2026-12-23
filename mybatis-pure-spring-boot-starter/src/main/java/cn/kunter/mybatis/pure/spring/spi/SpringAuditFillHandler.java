@@ -42,18 +42,34 @@ public class SpringAuditFillHandler implements AuditFillHandler {
     }
 
     /**
-     * 写入执行后的配对回调：按同一顺序转发给容器中全部审计处理器，
-     * 保证填充阶段的临时修改（如字段加密）能够被对应处理器恢复
+     * 写入执行后的配对回调：按填充的相反顺序转发给容器中全部审计处理器，
+     * 保证任一清理回调失败时其余处理器仍能恢复临时修改
      * @param entity 实体对象
      * @param metadata 实体元数据
      */
     @Override
     public void afterWrite(Object entity, EntityMetadata metadata) {
         List<AuditFillHandler> springBeans = MybatisPureContextBridge.getBeans(AuditFillHandler.class);
-        for (AuditFillHandler springBean : springBeans) {
+        Throwable failure = null;
+        for (int i = springBeans.size() - 1; i >= 0; i--) {
+            AuditFillHandler springBean = springBeans.get(i);
             if (springBean != this) {
-                springBean.afterWrite(entity, metadata);
+                try {
+                    springBean.afterWrite(entity, metadata);
+                } catch (RuntimeException | Error e) {
+                    if (failure == null) {
+                        failure = e;
+                    } else {
+                        failure.addSuppressed(e);
+                    }
+                }
             }
+        }
+        if (failure instanceof RuntimeException runtimeException) {
+            throw runtimeException;
+        }
+        if (failure instanceof Error error) {
+            throw error;
         }
     }
 

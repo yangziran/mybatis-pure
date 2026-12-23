@@ -28,6 +28,57 @@ class SupportClassGeneratorTests {
     }
 
     @Test
+    void generate_resolvesGenericParentShadowedFieldAndNestedHandler() throws Exception {
+        Path sourceDirectory = Files.createDirectories(tempDirectory.resolve("source/example/entity"));
+        Path parentSource = sourceDirectory.resolve("GenericParent.java");
+        Files.writeString(parentSource, """
+                package example.entity;
+                import cn.kunter.mybatis.pure.annotation.TableId;
+                public class GenericParent<I> {
+                    @TableId private I id;
+                    private String code;
+                }
+                """);
+        Path entitySource = sourceDirectory.resolve("GenericEntity.java");
+        Files.writeString(entitySource, """
+                package example.entity;
+                import cn.kunter.mybatis.pure.annotation.Table;
+                import cn.kunter.mybatis.pure.annotation.TableField;
+                import org.apache.ibatis.type.TypeHandler;
+                @Table("generic_entity")
+                public class GenericEntity extends GenericParent<Long> {
+                    private Integer code;
+                    @TableField(typeHandler = NestedHandler.class)
+                    private String payload;
+                    public abstract static class NestedHandler implements TypeHandler<String> {
+                    }
+                }
+                """);
+
+        Path classesDirectory = Files.createDirectories(tempDirectory.resolve("classes"));
+        Path generatedDirectory = Files.createDirectories(tempDirectory.resolve("generated"));
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
+        try (StandardJavaFileManager fileManager = compiler.getStandardFileManager(diagnostics, null, null)) {
+            Iterable<? extends JavaFileObject> sources = fileManager.getJavaFileObjects(parentSource.toFile(),
+                    entitySource.toFile());
+            List<String> options = List.of("--release", "17", "-d", classesDirectory.toString(), "-s",
+                    generatedDirectory.toString(), "-classpath", System.getProperty("java.class.path"));
+            JavaCompiler.CompilationTask task = compiler.getTask(null, fileManager, diagnostics, options, null, sources);
+            task.setProcessors(List.of(new EntityProcessor()));
+            assertTrue(task.call(), () -> diagnostics.getDiagnostics().toString());
+        }
+
+        String source = Files.readString(generatedDirectory.resolve(
+                "example/mapper/support/GenericEntityDynamicSqlSupport.java"));
+        assertTrue(source.contains("SqlColumn<Long> id"), source);
+        assertTrue(source.contains("SqlColumn<Integer> code"), source);
+        assertFalse(source.contains("SqlColumn<String> code"), source);
+        assertEquals(2, countOccurrences(source, "SqlColumn<Integer> code"), source);
+        assertTrue(source.contains("example.entity.GenericEntity$NestedHandler"), source);
+    }
+
+    @Test
     void generate_onlyExplicitHandlerAddsTypeHandlerName() throws Exception {
         Path sourceDirectory = Files.createDirectories(tempDirectory.resolve("source/example/entity"));
         Path handlerSource = Files.createDirectories(tempDirectory.resolve("source/example"))

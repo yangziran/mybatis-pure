@@ -153,6 +153,93 @@ class BaseMapperPureSafetyAndSpiTests extends PureTestSupport {
     }
 
     @Test
+    void orConditions_cannotBypassLogicDeleteAndTenantFilters() throws Exception {
+        List<DataFilterHandler> handlers = mutableList("DATA_FILTER_HANDLERS", DataFilterHandler.class);
+        DataFilterHandler tenantFilter = metadata -> {
+            SqlColumn<Object> tenant = (SqlColumn<Object>) metadata.column("tenant").column();
+            return List.of(SqlBuilder.and(tenant, SqlBuilder.isEqualTo("T1")));
+        };
+        handlers.add(tenantFilter);
+        try {
+            mapper.insertBatch(List.of(entity(1L, "T1", "可见"), entity(2L, "T1", "已删除"),
+                    entity(3L, "T2", "其他租户")));
+            mapper.deleteById(2L);
+            SqlColumn<Object> id = (SqlColumn<Object>) mapper.metadata().column("id").column();
+            SqlColumn<Object> name = (SqlColumn<Object>) mapper.metadata().column("name").column();
+
+            assertTrue(mapper.select(c -> c.or(id, SqlBuilder.isEqualTo(2L))).isEmpty());
+            assertTrue(mapper.select(c -> c.or(id, SqlBuilder.isEqualTo(3L))).isEmpty());
+            assertEquals(0, mapper.count(c -> c.or(id, SqlBuilder.isEqualTo(3L))));
+
+            assertEquals(1, mapper.update(c -> c.set(name).equalTo("合法更新")
+                    .where(id, SqlBuilder.isEqualTo(1L)).or(id, SqlBuilder.isEqualTo(3L))));
+            assertEquals("其他租户", mapper.select(c -> c.or(id, SqlBuilder.isEqualTo(3L))).isEmpty()
+                    ? directNameOf(3L) : "过滤失效");
+            assertEquals(1, mapper.delete(SqlBuilder.where(id, SqlBuilder.isEqualTo(1L))
+                    .or(id, SqlBuilder.isEqualTo(3L)).toWhereApplier()));
+            assertEquals("其他租户", directNameOf(3L));
+            assertEquals(0, directDeletedOf(2L));
+        } finally {
+            handlers.remove(tenantFilter);
+        }
+    }
+
+    @Test
+    void delete_rejectsConditionsThatDoNotRender() throws Exception {
+        mapper.insertBatch(List.of(entity(1L, "T1", "一"), entity(2L, "T1", "二")));
+        SqlColumn<Object> id = (SqlColumn<Object>) mapper.metadata().column("id").column();
+
+        assertThrows(IllegalStateException.class,
+                () -> mapper.delete(SqlBuilder.where(id, SqlBuilder.isEqualToWhenPresent((Object) null)).toWhereApplier()));
+        assertEquals(2, countAll());
+        assertEquals(2, mapper.select(c -> {}).size());
+    }
+
+    @Test
+    void auditSpi_restoresSuccessfulHandlersWhenLaterHandlerFails() throws Exception {
+        List<AuditFillHandler> handlers = mutableList("AUDIT_FILL_HANDLERS", AuditFillHandler.class);
+        PureEntity target = entity(1L, "T1", "明文");
+        List<String> callbacks = new ArrayList<>();
+        AuditFillHandler first = new AuditFillHandler() {
+            @Override
+            public void fillInsert(Object entity, EntityMetadata metadata) {
+                ((PureEntity) entity).name = "密文";
+            }
+
+            @Override
+            public void fillUpdate(Object entity, EntityMetadata metadata) {
+            }
+
+            @Override
+            public void afterWrite(Object entity, EntityMetadata metadata) {
+                ((PureEntity) entity).name = "明文";
+                callbacks.add("first");
+            }
+        };
+        AuditFillHandler failing = new AuditFillHandler() {
+            @Override
+            public void fillInsert(Object entity, EntityMetadata metadata) {
+                throw new IllegalStateException("后续处理器失败");
+            }
+
+            @Override
+            public void fillUpdate(Object entity, EntityMetadata metadata) {
+            }
+        };
+        handlers.add(first);
+        handlers.add(failing);
+        try {
+            assertThrows(IllegalStateException.class, () -> mapper.insert(target));
+            assertEquals("明文", target.name);
+            assertEquals(List.of("first"), callbacks);
+            assertEquals(0, countAll());
+        } finally {
+            handlers.remove(failing);
+            handlers.remove(first);
+        }
+    }
+
+    @Test
     void providerPrimitives_enforceWhereGuardAgainstDirectBypass() {
         mapper.insertBatch(List.of(entity(1L, "T1", "一")));
         SqlColumn<Object> name = (SqlColumn<Object>) mapper.metadata().column("name").column();
@@ -257,6 +344,24 @@ class BaseMapperPureSafetyAndSpiTests extends PureTestSupport {
         mapper.insertBatch(List.of(entity(1L, "T1", "一"), entity(2L, "T1", "二")));
         SqlColumn<Object> tenant = (SqlColumn<Object>) mapper.metadata().column("tenant").column();
         assertThrows(Exception.class, () -> mapper.selectOne(c -> c.and(tenant, SqlBuilder.isEqualTo("T1"))));
+    }
+
+    private String directNameOf(long id) throws Exception {
+        try (var statement = sqlSession.getConnection().prepareStatement("select name from pure_entity where id=?")) {
+            statement.setLong(1, id);
+            try (var result = statement.executeQuery()) {
+                return result.next() ? result.getString(1) : null;
+            }
+        }
+    }
+
+    private int directDeletedOf(long id) throws Exception {
+        try (var statement = sqlSession.getConnection().prepareStatement("select deleted from pure_entity where id=?")) {
+            statement.setLong(1, id);
+            try (var result = statement.executeQuery()) {
+                return result.next() ? result.getInt(1) : -1;
+            }
+        }
     }
 
     private void assertInternalCallRejected(Executable call) {

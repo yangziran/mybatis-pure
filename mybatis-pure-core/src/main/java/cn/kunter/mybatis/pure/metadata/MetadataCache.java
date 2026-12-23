@@ -1,6 +1,7 @@
 package cn.kunter.mybatis.pure.metadata;
 
 import cn.kunter.mybatis.pure.annotation.*;
+import cn.kunter.mybatis.pure.util.GenericUtils;
 import org.apache.ibatis.type.TypeHandler;
 import org.apache.ibatis.type.UnknownTypeHandler;
 import org.mybatis.dynamic.sql.SqlColumn;
@@ -56,6 +57,7 @@ public final class MetadataCache {
                 // P0-2 FIX: 解决反射访问限制
                 field.setAccessible(true);
 
+                Class<?> resolvedFieldType = GenericUtils.resolveFieldType(type, field);
                 TableId idAnnotation = field.getAnnotation(TableId.class);
                 Version versionAnnotation = field.getAnnotation(Version.class);
 
@@ -100,7 +102,7 @@ public final class MetadataCache {
                 if (logicDelete != null) {
                     int val = logicDelete.unDeletedValue();
                     int delVal = logicDelete.deletedValue();
-                    Class<?> fieldType = field.getType();
+                    Class<?> fieldType = resolvedFieldType;
                     if (fieldType == Boolean.class || fieldType == boolean.class) {
                         logicUnDeletedValue = (val != 0);
                         logicDeletedValue = (delVal != 0);
@@ -122,7 +124,7 @@ public final class MetadataCache {
                     }
                 }
 
-                ColumnMetadata colMeta = new ColumnMetadata(field.getName(), columnName, sqlColumn, field.getType(),
+                ColumnMetadata colMeta = new ColumnMetadata(field.getName(), columnName, sqlColumn, resolvedFieldType,
                         isId, isVersion, insertFill, updateFill, field, logicUnDeletedValue, logicDeletedValue,
                         typeHandler);
 

@@ -81,20 +81,12 @@ public class EntityProcessor extends AbstractProcessor {
      * @param fields 字段列表
      */
     private void extractFields(TypeElement typeElement, List<VariableElement> fields) {
-        TypeMirror superclass = typeElement.getSuperclass();
-        if (superclass instanceof DeclaredType) {
-            TypeElement superElement = (TypeElement) ((DeclaredType) superclass).asElement();
-            if (!superElement.getQualifiedName().toString().equals("java.lang.Object")) {
-                // 递归提取父类字段
-                extractFields(superElement, fields);
-            }
-        }
-
         for (Element enclosed : typeElement.getEnclosedElements()) {
             if (enclosed instanceof VariableElement) {
                 VariableElement field = (VariableElement) enclosed;
                 Set<Modifier> modifiers = field.getModifiers();
-                if (!modifiers.contains(Modifier.STATIC) && !modifiers.contains(Modifier.TRANSIENT)) {
+                if (!modifiers.contains(Modifier.STATIC) && !modifiers.contains(Modifier.TRANSIENT)
+                        && fields.stream().noneMatch(existing -> existing.getSimpleName().contentEquals(field.getSimpleName()))) {
                     AnnotationMirror fieldAnno = getAnnotationMirror(field, "cn.kunter" +
                             ".mybatis.pure.annotation.TableField");
                     if (fieldAnno != null && "false".equals(getAnnotationValue(fieldAnno, "exist"))) {
@@ -103,6 +95,12 @@ public class EntityProcessor extends AbstractProcessor {
                     fields.add(field);
                 }
             }
+        }
+        TypeMirror superclass = typeElement.getSuperclass();
+        if (superclass instanceof DeclaredType declaredType
+                && declaredType.asElement() instanceof TypeElement superElement
+                && !superElement.getQualifiedName().contentEquals("java.lang.Object")) {
+            extractFields(superElement, fields);
         }
     }
 

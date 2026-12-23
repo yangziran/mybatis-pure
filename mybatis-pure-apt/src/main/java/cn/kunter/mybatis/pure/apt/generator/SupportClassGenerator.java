@@ -5,6 +5,7 @@ import com.squareup.javapoet.*;
 import javax.annotation.processing.Filer;
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.lang.model.element.*;
+import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.TypeMirror;
 import javax.tools.Diagnostic;
 import java.io.IOException;
@@ -51,7 +52,7 @@ public class SupportClassGenerator {
 
         // 获取表名
         String tableName = getTableName(typeElement, entityName);
-        String tableFieldName = camelToSnake(entityName);
+        String tableFieldName = uniqueTableFieldName(fields, camelToSnake(entityName));
 
         // 构建 AliasableSqlTable 内部类
         ClassName aliasableSqlTable = ClassName.get("org.mybatis.dynamic.sql", "AliasableSqlTable");
@@ -71,7 +72,7 @@ public class SupportClassGenerator {
         for (VariableElement field : fields) {
             String fieldName = field.getSimpleName().toString();
             String columnName = getColumnName(field, fieldName);
-            TypeName fieldType = TypeName.get(field.asType());
+            TypeName fieldType = resolvedFieldType(typeElement, field);
             if (fieldType.isPrimitive()) {
                 fieldType = fieldType.box();
             }
@@ -103,7 +104,7 @@ public class SupportClassGenerator {
         // 添加外部类的列快捷引用
         for (VariableElement field : fields) {
             String fieldName = field.getSimpleName().toString();
-            TypeName fieldType = TypeName.get(field.asType());
+            TypeName fieldType = resolvedFieldType(typeElement, field);
             if (fieldType.isPrimitive()) {
                 fieldType = fieldType.box();
             }
@@ -123,6 +124,28 @@ public class SupportClassGenerator {
                     .printMessage(Diagnostic.Kind.ERROR,
                             "Failed to generate " + supportClassName + ": " + e.getMessage());
         }
+    }
+
+    private String uniqueTableFieldName(List<VariableElement> fields, String initialName) {
+        String candidate = initialName;
+        boolean conflict;
+        do {
+            conflict = false;
+            for (VariableElement field : fields) {
+                if (field.getSimpleName().contentEquals(candidate)) {
+                    candidate += "Table";
+                    conflict = true;
+                    break;
+                }
+            }
+        } while (conflict);
+        return candidate;
+    }
+
+    private TypeName resolvedFieldType(TypeElement entityType, VariableElement field) {
+        TypeMirror resolved = processingEnv.getTypeUtils().asMemberOf((DeclaredType) entityType.asType(), field);
+        TypeName typeName = TypeName.get(resolved);
+        return typeName.isPrimitive() ? typeName.box() : typeName;
     }
 
     /**
@@ -193,9 +216,11 @@ public class SupportClassGenerator {
         for (var entry : fieldAnno.getElementValues().entrySet()) {
             if (entry.getKey().getSimpleName().contentEquals("typeHandler")
                     && entry.getValue().getValue() instanceof TypeMirror typeMirror) {
-                String typeHandler = typeMirror.toString();
-                if (!"org.apache.ibatis.type.UnknownTypeHandler".equals(typeHandler)) {
-                    return typeHandler;
+                if (processingEnv.getTypeUtils().asElement(typeMirror) instanceof TypeElement handlerElement) {
+                    String typeHandler = processingEnv.getElementUtils().getBinaryName(handlerElement).toString();
+                    if (!"org.apache.ibatis.type.UnknownTypeHandler".equals(typeHandler)) {
+                        return typeHandler;
+                    }
                 }
             }
         }
@@ -217,6 +242,10 @@ public class SupportClassGenerator {
             case "java.sql.Date", "java.time.LocalDate" -> "DATE";
             case "java.time.LocalTime" -> "TIME";
             case "java.math.BigDecimal" -> "DECIMAL";
+            case "java.math.BigInteger" -> "NUMERIC";
+            case "java.time.OffsetDateTime", "java.time.ZonedDateTime" -> "TIMESTAMP_WITH_TIMEZONE";
+            case "java.time.OffsetTime" -> "TIME_WITH_TIMEZONE";
+            case "java.time.Instant" -> "TIMESTAMP";
             case "java.lang.Boolean" -> "BIT";
             case "java.lang.Double" -> "DOUBLE";
             case "java.lang.Float" -> "REAL";

@@ -3,17 +3,28 @@ package cn.kunter.mybatis.pure.lambda;
 import cn.kunter.mybatis.pure.metadata.MetadataCache;
 import org.mybatis.dynamic.sql.SqlColumn;
 
+import java.beans.Introspector;
 import java.io.Serializable;
 import java.lang.invoke.SerializedLambda;
 import java.lang.reflect.Method;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Lambda 属性桥接器，将强类型的方法引用 (如 User::getName) 映射为底层 SqlColumn
  */
 public final class LambdaSqlHelper {
 
-    private static final ConcurrentHashMap<Class<?>, String> PROPERTY_CACHE = new ConcurrentHashMap<>();
+    private static final ClassValue<Method> WRITE_REPLACE_CACHE = new ClassValue<>() {
+        @Override
+        protected Method computeValue(Class<?> type) {
+            try {
+                Method method = type.getDeclaredMethod("writeReplace");
+                method.setAccessible(true);
+                return method;
+            } catch (NoSuchMethodException e) {
+                throw new IllegalArgumentException("Lambda 必须可序列化且包含 writeReplace", e);
+            }
+        }
+    };
 
     /**
      * 核心便利 API：自动推断类型 注意：如果子类直接调用了继承自父类的 getter，此处解析出的 class 可能是父类，请改用带 class 参数的重载方法。
@@ -23,8 +34,8 @@ public final class LambdaSqlHelper {
         SerializedLambda lambda = extract(getter);
         String className = lambda.getImplClass().replace('/', '.');
         try {
-            Class<?> entityClass = Class.forName(className);
-            String property = getProperty(getter, lambda);
+            Class<?> entityClass = Class.forName(className, false, getter.getClass().getClassLoader());
+            String property = methodToProperty(lambda.getImplMethodName());
             return (SqlColumn<R>) MetadataCache.get(entityClass).column(property).column();
         } catch (ClassNotFoundException e) {
             throw new RuntimeException("Cannot resolve entity class from lambda.", e);
@@ -36,21 +47,13 @@ public final class LambdaSqlHelper {
      */
     @SuppressWarnings("unchecked")
     public static <T, R> SqlColumn<R> col(Class<T> entityType, SFunction<T, R> getter) {
-        String property = getProperty(getter, null);
+        String property = methodToProperty(extract(getter).getImplMethodName());
         return (SqlColumn<R>) MetadataCache.get(entityType).column(property).column();
-    }
-
-    private static String getProperty(SFunction<?, ?> getter, SerializedLambda lambdaOrNull) {
-        return PROPERTY_CACHE.computeIfAbsent(getter.getClass(), clazz -> {
-            SerializedLambda lambda = lambdaOrNull != null ? lambdaOrNull : extract(getter);
-            return methodToProperty(lambda.getImplMethodName());
-        });
     }
 
     private static SerializedLambda extract(Serializable lambda) {
         try {
-            Method writeReplace = lambda.getClass().getDeclaredMethod("writeReplace");
-            writeReplace.setAccessible(true);
+            Method writeReplace = WRITE_REPLACE_CACHE.get(lambda.getClass());
             return (SerializedLambda) writeReplace.invoke(lambda);
         } catch (Exception e) {
             throw new RuntimeException("Failed to extract SerializedLambda. Please make sure the lambda is " +
@@ -72,17 +75,10 @@ public final class LambdaSqlHelper {
             throw new IllegalArgumentException("Error parsing property name '" + name + "'.  Didn't start with 'is', "
                     + "'get' or 'set'.");
         }
-        return lowercaseFirst(name);
-    }
-
-    /**
-     * 将字符串首字母小写。
-     * @param str 目标字符串
-     * @return 首字母小写后的字符串
-     */
-    private static String lowercaseFirst(String str) {
-        if (str == null || str.isEmpty()) return str;
-        return Character.toLowerCase(str.charAt(0)) + str.substring(1);
+        if (name.isEmpty()) {
+            throw new IllegalArgumentException("Getter 方法名未包含属性名: " + name);
+        }
+        return Introspector.decapitalize(name);
     }
 
 }

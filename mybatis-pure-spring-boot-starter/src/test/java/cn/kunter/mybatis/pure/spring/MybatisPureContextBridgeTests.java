@@ -115,8 +115,32 @@ class MybatisPureContextBridgeTests {
         new MybatisPureContextBridge().initialize(context);
         context.close();
 
+        assertNull(MybatisPureContextBridge.getApplicationContext(), "上下文关闭后桥接引用必须释放");
         assertThrows(IllegalStateException.class, () -> MybatisPureContextBridge.getBeans(DataFilterHandler.class),
-                "上下文已关闭时解析Bean必须快速失败，禁止静默返回空集合");
+                "Spring上下文已关闭时解析Bean必须快速失败，禁止静默返回空集合");
+    }
+
+    @Test
+    void springBridge_rejectsSecondActiveContext() {
+        try (AnnotationConfigApplicationContext first = new AnnotationConfigApplicationContext();
+             AnnotationConfigApplicationContext second = new AnnotationConfigApplicationContext()) {
+            first.refresh();
+            second.refresh();
+            new MybatisPureContextBridge().initialize(first);
+            assertThrows(IllegalStateException.class, () -> new MybatisPureContextBridge().initialize(second));
+            assertSame(first, MybatisPureContextBridge.getApplicationContext());
+        }
+    }
+
+    @Test
+    void springBridge_clearsReferenceWhenContextClosed() {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(TestHandler.class);
+            context.refresh();
+            new MybatisPureContextBridge().initialize(context);
+            assertSame(context, MybatisPureContextBridge.getApplicationContext());
+        }
+        assertNull(MybatisPureContextBridge.getApplicationContext(), "容器关闭事件必须触发桥接引用释放");
     }
 
     @Test

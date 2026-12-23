@@ -5,13 +5,16 @@ import cn.kunter.mybatis.pure.query.PageRequest;
 import cn.kunter.mybatis.pure.query.PageResult;
 import cn.kunter.mybatis.pure.query.QuerySpec;
 import org.junit.jupiter.api.Test;
+import org.mybatis.dynamic.sql.BasicColumn;
 import org.mybatis.dynamic.sql.SqlColumn;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mybatis.dynamic.sql.SqlBuilder.isEqualTo;
+import static org.mybatis.dynamic.sql.SqlBuilder.*;
 
 /** Pure 页面分页、游标批读和 DTO 转换测试。 */
 class BaseMapperPureQueryTests extends PureTestSupport {
@@ -61,6 +64,13 @@ class BaseMapperPureQueryTests extends PureTestSupport {
         assertEquals(2000, BatchQueryRequest.of(2000, 10000).batchSize());
         assertThrows(IllegalArgumentException.class, () -> BatchQueryRequest.of(2001, 10000));
         assertThrows(IllegalArgumentException.class, () -> BatchQueryRequest.of(100, 0));
+
+        List<Long> visitedAfterMutation = new ArrayList<>();
+        mapper.processBatches(tenantSpec("T1"), BatchQueryRequest.of(2, 4), batch -> {
+            batch.forEach(item -> visitedAfterMutation.add(item.id));
+            batch.get(batch.size() - 1).id = 999L;
+        });
+        assertEquals(List.of(1L, 2L, 3L, 5L), visitedAfterMutation, "业务回调修改实体主键不得影响内部游标");
     }
 
     @Test
@@ -72,6 +82,31 @@ class BaseMapperPureQueryTests extends PureTestSupport {
         assertEquals("名称1", result.get(0).name);
         PureDto one = mapper.selectByIdAs(1L, PureDto.class).orElseThrow();
         assertEquals(1L, one.id);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void selectProjection_aggregatesInDatabaseWithGlobalFilters() {
+        insertSeries(5);
+        SqlColumn<BigDecimal> amount = (SqlColumn<BigDecimal>) mapper.metadata().column("amount").column();
+        BasicColumn[] projection = {
+                count().as("totalrecord"),
+                sum(amount).as("totalamount")
+        };
+
+        List<Map<String, Object>> rows = mapper.selectProjection(projection,
+                c -> c.and(tenantColumn(), isEqualTo("T1")));
+        assertEquals(1, rows.size());
+        assertEquals(4L, ((Number) rows.get(0).get("totalrecord")).longValue());
+        assertEquals(0, new BigDecimal("40.00").compareTo((BigDecimal) rows.get(0).get("totalamount")));
+
+        List<Map<String, Object>> empty = mapper.selectProjection(projection,
+                c -> c.and(tenantColumn(), isEqualTo("NONE")));
+        assertEquals(0L, ((Number) empty.get(0).get("totalrecord")).longValue());
+        assertNull(empty.get(0).get("totalamount"));
+
+        assertThrows(NullPointerException.class, () -> mapper.selectProjection(null, null));
+        assertThrows(IllegalArgumentException.class, () -> mapper.selectProjection(new BasicColumn[0], null));
     }
 
     private void insertSeries(int count) {
