@@ -172,14 +172,16 @@ public class User {
 package com.example.mapper;
 
 import com.example.entity.User;
-import org.apache.ibatis.annotations.Mapper;
-import cn.kunter.mybatis.pure.core.BaseMapperPure; // 假设路径
+import cn.kunter.mybatis.pure.core.BaseMapperPure;
 
-@Mapper
 public interface UserMapper extends BaseMapperPure<User> {
     // 零手写！已自动拥有带全局安全拦截功能的全套 CRUD 与 DTO 转换能力
 }
 ```
+
+引入 `mybatis-pure-spring-boot-starter` 后，框架会在 Spring Boot 自动配置包（默认即启动类所在包及其子包）下自动扫描所有继承 `BaseMapperPure` 的接口，同时也兼容扫描标注 `@Mapper` 的普通 MyBatis 接口，无需手动添加 `@MapperScan`，接口上的 `@Mapper` 注解可写可不写。
+若应用显式声明了 `@MapperScan`（例如多数据源需要分别绑定不同的 `SqlSessionTemplate`），Pure 会自动退让并以业务指定的扫描配置为准。
+与 MyBatis-Plus 共存时，Pure 的扫描器会先于 MyBatis 官方与 MyBatis-Plus 的默认扫描器注册并统一接管扫描（同时识别 `BaseMapperPure` 与 `@Mapper`），避免它们的扫描器先注册后导致无 `@Mapper` 的 Pure 接口漏扫。
 
 ### 6. 极致优雅的业务调用
 

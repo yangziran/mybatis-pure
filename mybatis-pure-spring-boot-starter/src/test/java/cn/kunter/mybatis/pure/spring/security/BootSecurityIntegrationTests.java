@@ -13,7 +13,6 @@ import cn.kunter.mybatis.pure.spring.autoconfigure.MybatisPureContextBridge;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.Test;
-import org.mybatis.spring.annotation.MapperScan;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.builder.SpringApplicationBuilder;
@@ -203,13 +202,11 @@ class BootSecurityIntegrationTests {
 
     @Configuration(proxyBeanMethods = false)
     @EnableAutoConfiguration
-    @MapperScan(basePackageClasses = SecureEntityMapper.class)
     static class DisabledApplication {
     }
 
     @Configuration(proxyBeanMethods = false)
     @EnableAutoConfiguration
-    @MapperScan(basePackageClasses = SecureEntityMapper.class)
     static class EnabledApplication {
 
         @Bean
