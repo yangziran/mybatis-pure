@@ -47,6 +47,19 @@ class BaseMapperPureQueryTests extends PureTestSupport {
     }
 
     @Test
+    void legacyPageValidatesSortOffsetAndLimitBeforeQuery() {
+        insertSeries(2);
+        assertThrows(IllegalArgumentException.class, () -> mapper.selectPage(c -> { }, null, false, 0, 1));
+        assertThrows(IllegalArgumentException.class, () -> mapper.selectPage(c -> { }, idColumn(), false, -1, 1));
+        assertThrows(IllegalArgumentException.class, () -> mapper.selectPage(c -> { }, idColumn(), false, 0, 0));
+        assertThrows(IllegalArgumentException.class,
+                () -> mapper.selectPage(c -> { }, idColumn(), false, 0, PageRequest.DEFAULT_MAX_PAGE_SIZE + 1));
+
+        List<PureEntity> records = mapper.selectPage(c -> { }, idColumn(), false, 0, 1);
+        assertEquals(List.of(1L), records.stream().map(item -> item.id).toList());
+    }
+
+    @Test
     void cursorBatchProcessing_usesIdCursorAndTotalRowLimit() {
         insertSeries(5);
         List<Long> visited = new ArrayList<>();

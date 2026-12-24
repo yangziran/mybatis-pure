@@ -76,6 +76,24 @@ class MybatisPureContextBridgeTests {
     }
 
     @Test
+    void springBridge_restoresCompletedHandlersWhenLaterHandlerFails() {
+        List<String> calls = new ArrayList<>();
+        SpringAuditFillHandler audit = new SpringAuditFillHandler();
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(FirstAuditHandler.class, () -> new FirstAuditHandler(calls));
+            context.registerBean(FailingAuditHandler.class, () -> new FailingAuditHandler(calls));
+            context.registerBean(SpringAuditFillHandler.class, () -> audit);
+            context.refresh();
+            new MybatisPureContextBridge().initialize(context);
+
+            assertThrows(IllegalStateException.class, () -> audit.fillInsert("entity", null));
+            assertThrows(IllegalStateException.class, () -> audit.fillUpdate("entity", null));
+            assertEquals(List.of("first-insert", "failing-insert", "first-after",
+                    "first-update", "failing-update", "first-after"), calls);
+        }
+    }
+
+    @Test
     void springBridge_mergesAllDataFilterHandlersInOrderAndSkipsItself() {
         List<String> calls = new ArrayList<>();
         SpringDataFilterHandler filter = new SpringDataFilterHandler();
@@ -220,6 +238,26 @@ class MybatisPureContextBridgeTests {
         }
     }
 
+    @Order(2)
+    static class FailingAuditHandler extends RecordingAuditHandler {
+
+        FailingAuditHandler(List<String> calls) {
+            super("failing", calls);
+        }
+
+        @Override
+        public void fillInsert(Object entity, EntityMetadata metadata) {
+            super.fillInsert(entity, metadata);
+            throw new IllegalStateException("插入填充失败");
+        }
+
+        @Override
+        public void fillUpdate(Object entity, EntityMetadata metadata) {
+            super.fillUpdate(entity, metadata);
+            throw new IllegalStateException("更新填充失败");
+        }
+    }
+
     abstract static class RecordingAuditHandler implements AuditFillHandler {
 
         private final String name;
@@ -238,6 +276,11 @@ class MybatisPureContextBridgeTests {
         @Override
         public void fillUpdate(Object entity, EntityMetadata metadata) {
             calls.add(name + "-update");
+        }
+
+        @Override
+        public void afterWrite(Object entity, EntityMetadata metadata) {
+            calls.add(name + "-after");
         }
     }
 

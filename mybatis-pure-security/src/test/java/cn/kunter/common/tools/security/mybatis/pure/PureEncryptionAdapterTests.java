@@ -123,10 +123,12 @@ class PureEncryptionAdapterTests {
                 .build()
                 .render(RenderingStrategies.MYBATIS3);
 
-        invokeIntercept(provider, null);
+        AtomicReference<String> boundPhone = new AtomicReference<>();
+        invokeIntercept(provider, () -> boundPhone.set(user.getPhone()));
         auditFillHandler.fillUpdate(user, null);
 
         // 审计钩子加密后，参数拦截器与二次填充均不会重复加密
+        assertEquals(ciphertext, boundPhone.get());
         assertEquals(ciphertext, user.getPhone());
         assertEquals(1, encryptorManager.plaintextEncryptionCalls);
 

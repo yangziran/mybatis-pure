@@ -162,4 +162,39 @@ class SupportClassGeneratorTests {
         assertTrue(source.contains("SqlColumn<String> explicitUnknown"), source);
         assertTrue(source.contains("SqlColumn<String> ordinary"), source);
     }
+
+    @Test
+    void generate_ignoresSyntheticOuterReferenceForInnerEntity() throws Exception {
+        Path sourceDirectory = Files.createDirectories(tempDirectory.resolve("source/example/entity"));
+        Path outerSource = sourceDirectory.resolve("OuterEntity.java");
+        Files.writeString(outerSource, """
+                package example.entity;
+                import cn.kunter.mybatis.pure.annotation.Table;
+                public class OuterEntity {
+                    @Table("inner_entity")
+                    public class InnerEntity {
+                        private String name;
+                    }
+                }
+                """);
+        Path classesDirectory = Files.createDirectories(tempDirectory.resolve("classes"));
+        Path generatedDirectory = Files.createDirectories(tempDirectory.resolve("generated"));
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
+        try (StandardJavaFileManager fileManager = compiler.getStandardFileManager(diagnostics, null, null)) {
+            Iterable<? extends JavaFileObject> sources = fileManager.getJavaFileObjects(outerSource.toFile());
+            List<String> options = List.of("--release", "17", "-d", classesDirectory.toString(), "-s",
+                    generatedDirectory.toString(), "-classpath", System.getProperty("java.class.path"));
+            JavaCompiler.CompilationTask task = compiler.getTask(null, fileManager, diagnostics, options, null, sources);
+            task.setProcessors(List.of(new EntityProcessor()));
+            assertTrue(task.call(), () -> diagnostics.getDiagnostics().toString());
+        }
+
+        Path generatedSource = generatedDirectory.resolve(
+                "example/mapper/support/InnerEntityDynamicSqlSupport.java");
+        assertTrue(Files.exists(generatedSource));
+        String source = Files.readString(generatedSource);
+        assertTrue(source.contains("SqlColumn<String> name"), source);
+        assertFalse(source.contains("this$0"), source);
+    }
 }

@@ -45,14 +45,19 @@ public final class EntityMetadata {
      * @param metadata 列元数据
      */
     public void addColumn(ColumnMetadata metadata) {
-        propertyColumnMap.put(metadata.property(), metadata);
-
         if (metadata.isId()) {
+            if (this.idColumn != null) {
+                throw new IllegalArgumentException("实体存在多个@TableId字段: " + entityType.getName());
+            }
             this.idColumn = metadata;
         }
         if (metadata.isVersion()) {
+            if (this.versionColumn != null) {
+                throw new IllegalArgumentException("实体存在多个@Version字段: " + entityType.getName());
+            }
             this.versionColumn = metadata;
         }
+        propertyColumnMap.put(metadata.property(), metadata);
 
         /* 除了主键自增和特定排除外，通常加入到 insertColumns */
         this.insertColumns.add(metadata);
@@ -94,14 +99,15 @@ public final class EntityMetadata {
     }
 
     /**
-     * 带别名的表对象 支持 MyBatis Dynamic SQL 2.0.0+ 的 withAlias 注：需要在运行时反射创建对应的 AliasableSqlTable
-     * 子类，这里简化为通用方法，实际需适配
-     * @param alias 别名
-     * @return 抛出异常
+     * 创建带别名的表对象
+     * @param alias 非空表别名
+     * @return 带别名的表对象
      */
     public AliasableSqlTable<?> table(String alias) {
-        throw new UnsupportedOperationException("Table aliasing is delegated to the specific AliasableSqlTable " +
-                "implementation.");
+        if (alias == null || alias.isBlank()) {
+            throw new IllegalArgumentException("表别名不能为空");
+        }
+        return table.withAlias(alias);
     }
 
     /**
@@ -207,6 +213,9 @@ public final class EntityMetadata {
      * @param metadata 逻辑删除列元数据
      */
     void setLogicDeleteColumn(ColumnMetadata metadata) {
+        if (this.logicDeleteColumn != null) {
+            throw new IllegalArgumentException("实体存在多个@LogicDelete字段: " + entityType.getName());
+        }
         this.logicDeleteColumn = metadata;
     }
 

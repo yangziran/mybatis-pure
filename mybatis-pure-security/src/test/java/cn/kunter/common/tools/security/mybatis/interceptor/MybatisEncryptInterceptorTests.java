@@ -122,17 +122,35 @@ class MybatisEncryptInterceptorTests {
     }
 
     /**
-     * ENC_ 前缀幂等：已携带密文头部的字段值不会二次加密
+     * ENC_ 前缀幂等：真实密文经当前上下文验证后保持原值，不会二次加密
      */
     @Test
     void shouldSkipValueWithEncryptHeader() throws Throwable {
         User user = new User();
-        String encrypted = SecurityConstants.ENCRYPT_HEADER + "alreadyEncryptedValue";
+        String encrypted = SecurityConstants.ENCRYPT_HEADER + EncryptUtils.encryptByAes("13800000000", AES_KEY);
         user.setPhone(encrypted);
 
-        invokeIntercept(user);
+        AtomicReference<String> boundPhone = new AtomicReference<>();
+        invokeIntercept(user, () -> boundPhone.set(user.getPhone()));
 
+        assertEquals(encrypted, boundPhone.get());
         assertEquals(encrypted, user.getPhone());
+    }
+
+    /**
+     * 伪造 ENC_ 明文必须在参数绑定前失败，下游 SQL 不得执行
+     */
+    @Test
+    void shouldRejectForgedEncryptHeaderBeforeSql() throws Exception {
+        User user = new User();
+        String forged = SecurityConstants.ENCRYPT_HEADER + "forged-plaintext";
+        user.setPhone(forged);
+        StubParameterHandler handler = new StubParameterHandler(user);
+        Invocation invocation = buildInvocation(handler);
+
+        assertThrows(SecurityException.class, () -> interceptor.intercept(invocation));
+        assertEquals(forged, user.getPhone());
+        assertFalse(handler.proceeded().get(), "伪造密文不得进入 SQL 参数绑定");
     }
 
     /**

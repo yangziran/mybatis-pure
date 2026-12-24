@@ -331,7 +331,8 @@ common:
 
 - 普通 MyBatis POJO/Map/List 参数，以及 Pure 单条插入、两种批量插入。
 - Pure `updateById`、`updateByIdAll` 和乐观锁按实体更新（需要开启自动配置并提供 Spring 桥接）。
-- 查询结果实体解密；普通审计先执行，加密后执行，ENC_ 幂等避免二次加密。
+- 查询结果实体解密；普通审计先执行，加密后执行，真实 ENC_ 密文经当前上下文验证后幂等复用，伪造密文直接失败。
+- Cursor 在逐行读取时解密当前实体，不提前消费结果集；存储过程输出参数需调用方显式解密。
 - DSL `update/updateAll` 标量值及 SELECT/UPDATE/DELETE 的加密字段标量条件需调用方显式处理。
 - 不支持加密字段的明文模糊查询；Boot 自动配置与集成测试基线为 Spring Boot 4.1.1、MyBatis Starter 4.1.0。
 

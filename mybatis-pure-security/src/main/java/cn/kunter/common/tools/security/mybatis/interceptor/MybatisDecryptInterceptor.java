@@ -9,14 +9,17 @@ import cn.kunter.common.tools.security.exception.SecurityException;
 import cn.kunter.common.tools.security.mybatis.properties.EncryptorProperties;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.ibatis.cursor.Cursor;
 import org.apache.ibatis.executor.resultset.ResultSetHandler;
 import org.apache.ibatis.plugin.Interceptor;
 import org.apache.ibatis.plugin.Intercepts;
 import org.apache.ibatis.plugin.Invocation;
 import org.apache.ibatis.plugin.Signature;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.sql.Statement;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -27,11 +30,16 @@ import java.util.Set;
  * 拦截查询结果集，自动识别带有 @EncryptField 注解的字段并执行解密逻辑。
  * 仅处理携带 ENC_ 头部标识的密文，其余字段值原样保留；
  * 解密失败抛出 {@link SecurityException} 快速失败，禁止返回密文或部分解密对象。
+ * 游标结果通过惰性包装逐条解密，不提前消费结果集，关闭与状态查询均委托原游标。
+ * 存储过程 handleOutputParameters 的输出容器依赖具体 MyBatis 执行环境，不读取容器内部字段，调用方需显式解密。
  * @author nature
  * @version 1.0 2026/12/5
  */
 @RequiredArgsConstructor
-@Intercepts({@Signature(type = ResultSetHandler.class, method = "handleResultSets", args = {Statement.class})})
+@Intercepts({
+    @Signature(type = ResultSetHandler.class, method = "handleResultSets", args = {Statement.class}),
+    @Signature(type = ResultSetHandler.class, method = "handleCursorResultSets", args = {Statement.class})
+})
 public class MybatisDecryptInterceptor implements Interceptor {
 
     private final EncryptorManager encryptorManager;
@@ -43,6 +51,9 @@ public class MybatisDecryptInterceptor implements Interceptor {
         Object result = invocation.proceed();
         if (Objects.isNull(result)) {
             return null;
+        }
+        if (result instanceof Cursor<?> cursor) {
+            return new DecryptingCursor<>(cursor);
         }
 
         // 递归处理结果对象进行解密
@@ -119,6 +130,58 @@ public class MybatisDecryptInterceptor implements Interceptor {
         context.setPublicKey(StringUtils.defaultIfBlank(encryptField.publicKey(), defaultProperties.getPublicKey()));
 
         return encryptorManager.decrypt(value, context);
+    }
+
+    /**
+     * 惰性解密游标，仅在读取当前行时执行字段解密
+     */
+    @RequiredArgsConstructor
+    private class DecryptingCursor<T> implements Cursor<T> {
+
+        private final Cursor<T> delegate;
+
+        @Override
+        public Iterator<T> iterator() {
+            Iterator<T> iterator = delegate.iterator();
+            return new Iterator<>() {
+                @Override
+                public boolean hasNext() {
+                    return iterator.hasNext();
+                }
+
+                @Override
+                public T next() {
+                    T value = iterator.next();
+                    decryptHandler(value);
+                    return value;
+                }
+
+                @Override
+                public void remove() {
+                    iterator.remove();
+                }
+            };
+        }
+
+        @Override
+        public boolean isOpen() {
+            return delegate.isOpen();
+        }
+
+        @Override
+        public boolean isConsumed() {
+            return delegate.isConsumed();
+        }
+
+        @Override
+        public int getCurrentIndex() {
+            return delegate.getCurrentIndex();
+        }
+
+        @Override
+        public void close() throws IOException {
+            delegate.close();
+        }
     }
 
 }

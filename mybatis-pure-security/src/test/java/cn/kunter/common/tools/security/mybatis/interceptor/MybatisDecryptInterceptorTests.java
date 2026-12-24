@@ -10,6 +10,7 @@ import cn.kunter.common.tools.security.mybatis.properties.EncryptorProperties;
 import cn.kunter.common.tools.security.util.EncryptUtils;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
+import org.apache.ibatis.cursor.Cursor;
 import org.apache.ibatis.executor.resultset.ResultSetHandler;
 import org.apache.ibatis.plugin.Invocation;
 import org.junit.jupiter.api.BeforeEach;
@@ -20,6 +21,7 @@ import java.sql.CallableStatement;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
@@ -27,7 +29,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * {@link MybatisDecryptInterceptor} 单元测试
- * 覆盖：注解字段解密往返、非 ENC_ 值原样保留、DEFAULT 算法回退套件对称算法、Map/List 嵌套处理、父类字段解密。
+ * 覆盖：注解字段解密往返、非 ENC_ 值原样保留、DEFAULT 算法回退套件对称算法、Map/List 嵌套处理、父类字段解密、
+ * Cursor 惰性逐条解密与关闭语义。
  * @author nature
  * @version 1.0 2026/12/5
  */
@@ -162,6 +165,42 @@ class MybatisDecryptInterceptorTests {
     }
 
     /**
+     * 游标逐条读取时才解密当前行，未读取行保持密文；关闭和状态查询委托原游标
+     */
+    @Test
+    void shouldDecryptCursorLazilyAndPreserveCloseSemantics() throws Throwable {
+        User first = new User();
+        first.setPhone(SecurityConstants.ENCRYPT_HEADER + EncryptUtils.encryptByAes("13800000001", AES_KEY));
+        User second = new User();
+        second.setPhone(SecurityConstants.ENCRYPT_HEADER + EncryptUtils.encryptByAes("13800000002", AES_KEY));
+        StubCursor<User> delegate = new StubCursor<>(List.of(first, second));
+
+        Object result = decryptInterceptor.intercept(buildCursorResultSetInvocation(delegate));
+        Cursor<?> cursor = assertInstanceOf(Cursor.class, result);
+        assertNotSame(delegate, cursor);
+        assertTrue(cursor.isOpen());
+        assertEquals(-1, cursor.getCurrentIndex());
+        assertTrue(first.getPhone().startsWith(SecurityConstants.ENCRYPT_HEADER), "创建包装器不得提前解密");
+
+        Iterator<?> iterator = cursor.iterator();
+        assertSame(first, iterator.next());
+        assertEquals("13800000001", first.getPhone());
+        assertTrue(second.getPhone().startsWith(SecurityConstants.ENCRYPT_HEADER), "未读取行不得提前解密");
+        assertEquals(0, cursor.getCurrentIndex());
+
+        assertTrue(iterator.hasNext());
+        assertSame(second, iterator.next());
+        assertEquals("13800000002", second.getPhone());
+        assertFalse(iterator.hasNext());
+        assertTrue(cursor.isConsumed());
+        assertEquals(1, cursor.getCurrentIndex());
+
+        cursor.close();
+        assertTrue(delegate.closeCalled, "关闭包装游标必须关闭原游标");
+        assertFalse(cursor.isOpen());
+    }
+
+    /**
      * 解密失败快速失败：损坏密文必须抛出 SecurityException，禁止静默返回密文或半解密对象
      */
     @Test
@@ -222,7 +261,16 @@ class MybatisDecryptInterceptorTests {
     }
 
     /**
-     * ResultSetHandler 测试桩：handleResultSets 直接返回预置结果对象
+     * 构造游标出参 Invocation，验证 handleCursorResultSets 拦截路径
+     */
+    private Invocation buildCursorResultSetInvocation(Cursor<User> result) throws Exception {
+        StubResultSetHandler handler = new StubResultSetHandler(result);
+        Method method = ResultSetHandler.class.getMethod("handleCursorResultSets", Statement.class);
+        return new Invocation(handler, method, new Object[]{null});
+    }
+
+    /**
+     * ResultSetHandler 测试桩：按拦截方法直接返回预置列表或游标
      */
     private record StubResultSetHandler(Object result) implements ResultSetHandler {
 
@@ -239,8 +287,9 @@ class MybatisDecryptInterceptorTests {
         }
 
         @Override
-        public <E> org.apache.ibatis.cursor.Cursor<E> handleCursorResultSets(Statement stmt) {
-            return null;
+        @SuppressWarnings("unchecked")
+        public <E> Cursor<E> handleCursorResultSets(Statement stmt) {
+            return (Cursor<E>) result;
         }
 
         @Override
@@ -248,6 +297,64 @@ class MybatisDecryptInterceptorTests {
             // 测试桩：无输出参数
         }
 
+    }
+
+    /**
+     * 可观测游标测试桩，记录读取索引、消费和关闭状态
+     */
+    private static class StubCursor<T> implements Cursor<T>, Iterator<T> {
+
+        private final Iterator<T> iterator;
+        private boolean open = true;
+        private boolean consumed;
+        private boolean closeCalled;
+        private int currentIndex = -1;
+
+        StubCursor(List<T> values) {
+            this.iterator = values.iterator();
+        }
+
+        @Override
+        public Iterator<T> iterator() {
+            return this;
+        }
+
+        @Override
+        public boolean hasNext() {
+            boolean hasNext = iterator.hasNext();
+            if (!hasNext) {
+                consumed = true;
+            }
+            return hasNext;
+        }
+
+        @Override
+        public T next() {
+            T value = iterator.next();
+            currentIndex++;
+            return value;
+        }
+
+        @Override
+        public boolean isOpen() {
+            return open;
+        }
+
+        @Override
+        public boolean isConsumed() {
+            return consumed;
+        }
+
+        @Override
+        public int getCurrentIndex() {
+            return currentIndex;
+        }
+
+        @Override
+        public void close() {
+            open = false;
+            closeCalled = true;
+        }
     }
 
     /**

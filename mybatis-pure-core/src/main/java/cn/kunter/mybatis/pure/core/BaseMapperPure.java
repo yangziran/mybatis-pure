@@ -268,20 +268,28 @@ public interface BaseMapperPure<T> {
     /**
      * 根据条件分页查询多条记录（支持排序与分页）
      * @param whereApplier WHERE 条件构造器
-     * @param sortColumn 排序字段（为 null 则不排序）
+     * @param sortColumn 排序字段，页面分页必须指定
      * @param descending 是否降序
-     * @param offset 分页偏移量
-     * @param limit 每页数量
+     * @param offset 分页偏移量，不得为负数
+     * @param limit 每页数量，不得超过页面默认上限
      * @return 实体列表
      */
     default List<T> selectPage(Consumer<QueryExpressionDSL<SelectModel>.QueryExpressionWhereBuilder> whereApplier,
                                SqlColumn<?> sortColumn, boolean descending, long offset, long limit) {
+        if (sortColumn == null) {
+            throw new IllegalArgumentException("页面分页必须指定排序字段");
+        }
+        if (offset < 0) {
+            throw new IllegalArgumentException("分页偏移量不得为负数");
+        }
+        if (limit < 1 || limit > PageRequest.DEFAULT_MAX_PAGE_SIZE) {
+            throw new IllegalArgumentException("每页条数必须为正数且不能超过页面默认上限");
+        }
         var builder = SqlBuilder.select(columns()).from(table());
         builder.configureStatement(c -> c.setNonRenderingWhereClauseAllowed(true));
         applySelectConditions(builder, whereApplier);
 
-        var queryDsl = sortColumn != null ? builder.orderBy(descending ? sortColumn.descending() : sortColumn) :
-                builder;
+        var queryDsl = builder.orderBy(descending ? sortColumn.descending() : sortColumn);
         return doExecuteSelectMany(queryDsl.limit(limit).offset(offset).build().render(RenderingStrategies.MYBATIS3));
     }
 

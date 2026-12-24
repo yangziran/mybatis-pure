@@ -1,5 +1,6 @@
 package cn.kunter.mybatis.pure;
 
+import cn.kunter.mybatis.pure.annotation.LogicDelete;
 import cn.kunter.mybatis.pure.annotation.Table;
 import cn.kunter.mybatis.pure.annotation.TableField;
 import cn.kunter.mybatis.pure.annotation.TableId;
@@ -46,6 +47,22 @@ class MetadataCacheTests {
         assertEquals("u_r_l", LambdaSqlHelper.col(LambdaEntity::getURL).name());
     }
 
+    @Test
+    void tableAlias_delegatesToDynamicSqlAndRejectsBlankAlias() {
+        EntityMetadata metadata = MetadataCache.get(ChildEntity.class);
+        var aliased = metadata.table("child_alias");
+        assertEquals("child_table", aliased.tableName());
+        assertEquals("child_alias", aliased.tableAlias().orElseThrow());
+        assertThrows(IllegalArgumentException.class, () -> metadata.table(" "));
+    }
+
+    @Test
+    void duplicateIdentityVersionAndLogicDeleteFields_failFast() {
+        assertThrows(IllegalArgumentException.class, () -> MetadataCache.get(DuplicateIdEntity.class));
+        assertThrows(IllegalArgumentException.class, () -> MetadataCache.get(DuplicateVersionEntity.class));
+        assertThrows(IllegalArgumentException.class, () -> MetadataCache.get(DuplicateLogicDeleteEntity.class));
+    }
+
     @Table("lambda_entity")
     static class LambdaEntity {
         private String URL;
@@ -82,5 +99,23 @@ class MetadataCacheTests {
     @Table("child_table")
     static class ChildEntity extends ParentEntity {
         private String subjectCode;
+    }
+
+    @Table("duplicate_id")
+    static class DuplicateIdEntity {
+        @TableId private Long id;
+        @TableId private Long otherId;
+    }
+
+    @Table("duplicate_version")
+    static class DuplicateVersionEntity {
+        @Version private Integer version;
+        @Version private Integer otherVersion;
+    }
+
+    @Table("duplicate_logic_delete")
+    static class DuplicateLogicDeleteEntity {
+        @LogicDelete private Integer deleted;
+        @LogicDelete private Integer otherDeleted;
     }
 }
