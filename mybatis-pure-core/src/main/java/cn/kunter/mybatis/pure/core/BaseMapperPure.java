@@ -141,6 +141,9 @@ public interface BaseMapperPure<T> {
         List<Map<String, Object>> rows = InternalSqlProviderAdapter.executeInternal(() -> __executeSelectProjection(statement));
         List<Map<String, Object>> normalized = new ArrayList<>(rows.size());
         for (Map<String, Object> row : rows) {
+            if (row == null) {
+                continue;
+            }
             Map<String, Object> lowerKeyRow = new LinkedHashMap<>();
             row.forEach((key, value) -> lowerKeyRow.put(key == null ? null : key.toLowerCase(Locale.ROOT), value));
             normalized.add(lowerKeyRow);
@@ -407,7 +410,7 @@ public interface BaseMapperPure<T> {
      * 按指定投影列与条件执行只读投影/聚合查询，自动织入全局过滤条件。
      * 仅用于 Mapper 层数据库端 SUM/COUNT 等聚合或专用只读投影，返回列别名到值的映射；
      * 为屏蔽 H2/MySQL 别名大小写方言差异，返回 Map 的 key 统一归一化为小写（建议投影别名直接使用小写）；
-     * 无匹配行时 SUM 等聚合值为 null，COUNT 为 0。
+     * 无匹配行时若含 COUNT 则返回含计数值的单行（SUM 键可能缺省或为 null），纯 SUM 等全 NULL 行不放入返回列表（返回空列表）。
      * @param projectionColumns 投影列（通过 Dynamic SQL 强类型列与聚合函数组装，并显式指定别名）
      * @param whereApplier WHERE 条件构造器
      * @return 投影结果列表

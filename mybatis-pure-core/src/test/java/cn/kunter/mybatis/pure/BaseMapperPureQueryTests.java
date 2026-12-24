@@ -109,6 +109,24 @@ class BaseMapperPureQueryTests extends PureTestSupport {
         assertThrows(IllegalArgumentException.class, () -> mapper.selectProjection(new BasicColumn[0], null));
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void selectProjection_pureSumWithoutMatchingRowsReturnsEmptyList() {
+        insertSeries(5);
+        SqlColumn<BigDecimal> amount = (SqlColumn<BigDecimal>) mapper.metadata().column("amount").column();
+        BasicColumn[] pureSum = { sum(amount).as("totalamount") };
+
+        List<Map<String, Object>> rows = mapper.selectProjection(pureSum,
+                c -> c.and(tenantColumn(), isEqualTo("T1")));
+        assertEquals(1, rows.size());
+        assertEquals(0, new BigDecimal("40.00").compareTo((BigDecimal) rows.get(0).get("totalamount")));
+
+        List<Map<String, Object>> empty = mapper.selectProjection(pureSum,
+                c -> c.and(tenantColumn(), isEqualTo("NONE")));
+        assertNotNull(empty);
+        assertTrue(empty.isEmpty(), "纯 SUM 无匹配行返回全 NULL 行时不得产生 [null] 或触发 NPE");
+    }
+
     private void insertSeries(int count) {
         List<PureEntity> entities = new ArrayList<>();
         for (int i = 1; i <= count; i++) {
